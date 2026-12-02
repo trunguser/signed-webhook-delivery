@@ -57,6 +57,13 @@ class ReceiverTests(unittest.TestCase):
     def test_get_is_not_allowed(self):
         self.assertEqual(self.request(None, method="GET"), 405)
 
+    def test_exact_request_replay_is_currently_accepted(self):
+        body = b'{"id":"evt-replay"}'
+        signature = sign_payload(self.secret, body)
+        first = self.request(body, signature)
+        second = self.request(body, signature)
+        self.assertEqual((first, second), (200, 200))
+
 
 if __name__ == "__main__":
     unittest.main()
