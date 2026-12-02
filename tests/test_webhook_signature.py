@@ -36,6 +36,17 @@ class WebhookSignatureTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             sign_payload(self.secret, "text")
 
+    def test_rfc_4231_case_1(self):
+        # RFC 4231 section 4.2: independent HMAC-SHA256 test vector.
+        secret = bytes.fromhex("0b" * 20)
+        body = b"Hi There"
+        expected = (
+            "sha256=b0344c61d8db38535ca8afceaf0bf12b"
+            "881dc200c9833da726e9376c2e32cff7"
+        )
+        self.assertEqual(sign_payload(secret, body), expected)
+        self.assertTrue(verify_signature(secret, body, expected))
+
 
 if __name__ == "__main__":
     unittest.main()
