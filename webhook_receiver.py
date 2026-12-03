@@ -5,14 +5,16 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from event_store import EventStore
 from webhook_signature import verify_signature
 
 MAX_BODY_BYTES = 64 * 1024
 
 
-def make_handler(secret: bytes):
+def make_handler(secret: bytes, database_path: str):
     if not isinstance(secret, bytes) or not secret:
         raise ValueError("secret must be non-empty bytes")
+    store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -49,8 +51,16 @@ def make_handler(secret: bytes):
                 self._reply(400, b"invalid JSON")
                 return
 
-            # Acknowledgement only. No event is stored or dispatched yet.
-            self._reply(200, b"accepted")
+            event_id = event.get("id")
+            if not isinstance(event_id, str) or not event_id or len(event_id) > 128:
+                self._reply(400, b"invalid event id")
+                return
+
+            result = store.record(event_id, body)
+            if result == "conflict":
+                self._reply(409, b"event id conflict")
+                return
+            self._reply(200, b"accepted" if result == "new" else b"duplicate")
 
         def do_GET(self):
             self._reply(405, b"method not allowed")
@@ -69,13 +79,16 @@ def main():
     parser = argparse.ArgumentParser(description="Local signed webhook receiver")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--database", default="webhook-events.sqlite3")
     args = parser.parse_args()
 
     secret = os.environ.get("WEBHOOK_SECRET")
     if not secret:
         parser.error("set WEBHOOK_SECRET to a non-empty value")
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(secret.encode()))
+    server = ThreadingHTTPServer(
+        (args.host, args.port), make_handler(secret.encode(), args.database)
+    )
     print(f"Listening on http://{args.host}:{args.port}/webhook", flush=True)
     try:
         server.serve_forever()
