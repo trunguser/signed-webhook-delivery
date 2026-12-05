@@ -3,7 +3,6 @@
 > A security-focused Python webhook receiver that authenticates the exact HTTP request body and handles duplicate delivery atomically.
 
 [![Python 3](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-19%20passing-2F855A?style=flat-square)](#verification)
 [![Dependencies](https://img.shields.io/badge/runtime-stdlib%20only-4A5568?style=flat-square)](#run-locally)
 
 This repository studies a specific security boundary: an HMAC signature can authenticate webhook bytes, but it does not prove that a valid delivery is new. The receiver therefore combines raw-body HMAC-SHA256 verification with durable, atomic event deduplication in SQLite.
@@ -14,10 +13,10 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over the raw body | Modified bodies and incorrect secrets are rejected |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
-| Idempotent delivery | Authenticated event ID plus body digest | Exact retries do not repeat acceptance |
+| Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable replay state | SQLite primary key | Duplicates remain detectable after restart |
-| Concurrent safety | Atomic `INSERT OR IGNORE` | One of eight simultaneous copies is accepted |
+| Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
 
@@ -54,17 +53,18 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | ---: | --- | --- |
 | `200` | `accepted` | First authenticated delivery for the event ID |
 | `200` | `duplicate` | Identical authenticated retry; no second acceptance |
-| `400` | `invalid json` / `invalid event id` | Authenticated body does not meet the input contract |
-| `401` | `invalid signature` | Signature is absent, malformed, or incorrect |
-| `404` | `not found` | Request path is not `/webhook` |
+| `400` | `invalid request` / `invalid JSON` / `invalid event id` | Invalid length, malformed authenticated JSON, or invalid event ID |
+| `401` | `unauthorized` | Signature is absent, malformed, or incorrect |
+| `404` | HTML error page | POST path is not `/webhook` |
+| `405` | `method not allowed` | GET request |
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
 
-Returning `200` for an identical duplicate is deliberate. Webhook systems commonly use at-least-once delivery, so a successful duplicate response lets a legitimate sender stop retrying without repeating downstream work.
+Returning `200` for an identical duplicate is deliberate. Webhook systems commonly use at-least-once delivery, so a successful duplicate response lets a legitimate sender stop retrying without a second acceptance. This receiver does not dispatch events.
 
 ## Run locally
 
-The receiver uses only the Python standard library.
+Use Python 3.10 or newer. The receiver uses only the Python standard library.
 
 ```bash
 export WEBHOOK_SECRET='local-demo-only'
@@ -117,7 +117,7 @@ signed-webhook-delivery/
 
 ## Threat model and limits
 
-The prototype protects against body modification without the shared secret and prevents repeated acceptance of a retained event ID on one SQLite-backed node.
+The receiver rejects modified bodies without a valid signature and acknowledges repeated deliveries of a retained event ID as duplicates on one SQLite-backed node.
 
 It does **not** yet provide:
 
