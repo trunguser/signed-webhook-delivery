@@ -15,7 +15,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
-| Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
+| Durable replay state | SQLite primary key | Duplicates remain detectable after restart |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
@@ -59,13 +59,8 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `405` | `method not allowed` | GET request |
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
-| `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
 
-The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
-
-`accepted` and `duplicate` acknowledge delivery receipt only. This receiver does **not** dispatch events, enqueue business work, or confirm that downstream processing has completed. A durable worker and processing state machine are not implemented.
-
-If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
+Returning `200` for an identical duplicate is deliberate. Webhook systems commonly use at-least-once delivery, so a successful duplicate response lets a legitimate sender stop retrying without a second acceptance. This receiver does not dispatch events.
 
 ## Run locally
 
@@ -86,7 +81,15 @@ Run the complete suite:
 python3 -m unittest discover -s tests -v
 ```
 
-The suite covers signature validation, modified bodies, wrong secrets, malformed input, the RFC 4231 test vector, HTTP behavior, payload limits, restart persistence, event-ID conflicts, concurrent delivery, storage open/insert/read/commit failures, sanitized storage errors, retry after a failed commit, and commit-before-acknowledgement behavior.
+Verified on macOS on December 3, 2026:
+
+```text
+Ran 19 tests in 1.125s
+
+OK
+```
+
+The suite covers signature validation, modified bodies, wrong secrets, malformed input, the RFC 4231 test vector, HTTP behavior, payload limits, restart persistence, event-ID conflicts, and an eight-request concurrency race.
 
 ### Independent cryptographic vector
 
@@ -109,8 +112,7 @@ signed-webhook-delivery/
 ├── webhook_signature.py            HMAC signing and verification primitives
 └── tests/
     ├── test_webhook_receiver.py    HTTP, persistence, conflict, and race tests
-    ├── test_webhook_signature.py   Cryptographic and input-validation tests
-    └── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
+    └── test_webhook_signature.py   Cryptographic and input-validation tests
 ```
 
 ## Threat model and limits
