@@ -11,7 +11,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 
 | Property | Mechanism | Result |
 | --- | --- | --- |
-| Request authenticity | HMAC-SHA256 over the raw body | Modified bodies and incorrect secrets are rejected |
+| Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
@@ -22,8 +22,8 @@ This repository studies a specific security boundary: an HMAC signature can auth
 
 ```mermaid
 flowchart LR
-    A[Raw HTTP body] --> B[Validate signature format]
-    B --> C[Compute HMAC-SHA256]
+    A[Raw HTTP body + timestamp] --> B[Validate timestamp window]
+    B --> C[HMAC timestamp + body]
     C --> D{Constant-time match?}
     D -- No --> E[401 Unauthorized]
     D -- Yes --> F[Parse authenticated JSON]
@@ -34,7 +34,7 @@ flowchart LR
     H -- Same ID, different body --> K[409 event id conflict]
 ```
 
-The body remains bytes until verification succeeds. Parsing JSON first could change whitespace, encoding, or field order and would no longer verify the exact bytes signed by the sender.
+The signature is computed over the ASCII Unix timestamp, a literal dot, and the exact raw body: HMAC-SHA256(secret, timestamp + "." + raw_body). The receiver requires X-Webhook-Timestamp and rejects requests more than 300 seconds away from its clock by default. The body remains bytes until verification succeeds; parsing JSON first could change whitespace, encoding, or field order.
 
 ## HTTP contract
 
@@ -44,6 +44,7 @@ Send a JSON object to `POST /webhook`. The object must contain a non-empty strin
 POST /webhook HTTP/1.1
 Host: 127.0.0.1:8080
 Content-Type: application/json
+X-Webhook-Timestamp: 1735689600
 X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 
 {"event":"build.completed","id":"evt-1"}
@@ -60,6 +61,8 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
+
+The timestamped signature protocol is required; legacy raw-body-only signatures are rejected by the HTTP receiver. Senders must synchronize their clocks and sign the timestamp header together with the raw request body. The default acceptance window is five minutes and can be changed with `--timestamp-tolerance`.
 
 The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
 
@@ -86,7 +89,7 @@ Run the complete suite:
 python3 -m unittest discover -s tests -v
 ```
 
-The suite covers signature validation, modified bodies, wrong secrets, malformed input, the RFC 4231 test vector, HTTP behavior, payload limits, restart persistence, event-ID conflicts, concurrent delivery, storage open/insert/read/commit failures, sanitized storage errors, retry after a failed commit, and commit-before-acknowledgement behavior.
+The suite covers timestamp-bound signature validation, stale and future timestamps, timestamp tampering, modified bodies, wrong secrets, malformed input, the RFC 4231 raw-HMAC primitive vector, HTTP behavior, payload limits, restart persistence, event-ID conflicts, concurrent delivery, storage open/insert/read/commit failures, sanitized storage errors, retry after a failed commit, and commit-before-acknowledgement behavior.
 
 ### Independent cryptographic vector
 
@@ -119,7 +122,6 @@ The receiver rejects modified bodies without a valid signature and acknowledges 
 
 It does **not** yet provide:
 
-- an authenticated timestamp or delivery expiry window;
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, secret rotation, or production deployment hardening;

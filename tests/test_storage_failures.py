@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from event_store import EventStore
 from webhook_receiver import make_handler
-from webhook_signature import sign_payload
+from webhook_signature import sign_request
 
 
 class FaultingConnection:
@@ -67,6 +67,7 @@ class StorageFailureTests(unittest.TestCase):
         if value is not None:
             payload["value"] = value
         body = json.dumps(payload, separators=(",", ":")).encode()
+        timestamp = int(__import__("time").time())
         connection = http.client.HTTPConnection(
             "127.0.0.1", self.server.server_port, timeout=3
         )
@@ -75,7 +76,10 @@ class StorageFailureTests(unittest.TestCase):
                 "POST",
                 "/webhook",
                 body=body,
-                headers={"X-Hub-Signature-256": sign_payload(self.secret, body)},
+                headers={
+                    "X-Hub-Signature-256": sign_request(self.secret, body, timestamp),
+                    "X-Webhook-Timestamp": str(timestamp),
+                },
             )
             response = connection.getresponse()
             return response.status, response.read()
