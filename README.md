@@ -100,9 +100,10 @@ The receiver sends `200 accepted` or `200 duplicate` only after the SQLite trans
 
 `accepted` and `duplicate` acknowledge durable ingestion only; they do not claim
 that downstream work succeeded. A new receipt and its queued processing job are
-committed atomically. The store supports lease-based claiming, completion,
-scheduled retry, terminal failure, and expired-lease crash recovery. A
-long-running worker and application-specific handler are not yet included.
+committed atomically. `WebhookWorker` claims one job, invokes an injected
+application handler, and persists completion, bounded retry, or terminal
+failure. A deployment-specific service loop and business handler remain outside
+the core.
 
 ## Processing state model
 
@@ -120,6 +121,18 @@ Only one SQLite transaction can claim a job at a time. `attempt_count` increases
 on each claim, including recovery after a worker crash. These mechanics provide
 durable at-least-once infrastructure; they do not claim exactly-once business
 effects.
+
+## Worker retry policy
+
+`WebhookWorker.run_once()` returns an explicit result for idle, successful,
+retry-scheduled, and terminally failed executions. Retries use capped
+exponential backoff with symmetric jitter. The attempt budget is checked before
+another retry is scheduled, preventing poison messages from cycling forever.
+
+Handler exception messages are not persisted because they can contain payloads,
+tokens, or upstream details. Only the exception class name is stored as a
+bounded diagnostic code. Storage transition failures are raised to the caller
+instead of being mistaken for successful processing.
 
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
@@ -166,6 +179,9 @@ failures, sanitized storage errors, retry after a failed commit, and
 commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
 duplicate suppression, concurrent claiming, completion, scheduled retry, and
 expired-lease recovery.
+Worker tests cover idle polling, successful processing, capped exponential
+backoff, deterministic jitter, error redaction, and terminal failure after the
+attempt budget is exhausted.
 
 ### Independent cryptographic vector
 
@@ -186,11 +202,13 @@ signed-webhook-delivery/
 ├── event_store.py                  SQLite-backed atomic deduplication
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
+├── webhook_worker.py               Retry policy and single-job worker orchestration
 └── tests/
     ├── test_processing_queue.py    Lease, retry, transition, and recovery tests
     ├── test_webhook_receiver.py    HTTP, persistence, conflict, and race tests
     ├── test_webhook_signature.py   Cryptographic and input-validation tests
-    └── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
+    ├── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
+    └── test_webhook_worker.py      Backoff, redaction, and attempt-budget tests
 ```
 
 ## Threat model and limits
@@ -202,7 +220,7 @@ It does **not** yet provide:
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
-- a worker executable, business handler, sender, or distributed queue.
+- a service supervisor, business handler, sender, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
 
