@@ -151,6 +151,27 @@ class StorageFailureTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row, (hashlib.sha256(body).hexdigest(),))
 
+    def test_http_accepted_is_written_only_after_receipt_commit(self):
+        handler = self.server.RequestHandlerClass
+        original_reply = handler._reply
+        observations = []
+
+        def inspect_before_reply(request_handler, status, message):
+            if status == 200 and message == b"accepted":
+                with sqlite3.connect(self.database_path) as connection:
+                    row = connection.execute(
+                        "SELECT body_sha256 FROM received_events WHERE event_id = ?",
+                        ("evt-http-durable",),
+                    ).fetchone()
+                observations.append(row is not None)
+            return original_reply(request_handler, status, message)
+
+        with patch.object(handler, "_reply", inspect_before_reply):
+            response = self.request("evt-http-durable")
+
+        self.assertEqual(response, (200, b"accepted"))
+        self.assertEqual(observations, [True])
+
     def test_conflict_remains_409_after_storage_hardening(self):
         self.assertEqual(self.request("evt-conflict", 1), (200, b"accepted"))
         self.assertEqual(
