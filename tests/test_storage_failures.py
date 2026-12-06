@@ -175,7 +175,12 @@ class StorageFailureTests(unittest.TestCase):
                 "SELECT body_sha256 FROM received_events WHERE event_id = ?",
                 ("evt-commit",),
             ).fetchone()
+            job = connection.execute(
+                "SELECT state FROM processing_jobs WHERE event_id = ?",
+                ("evt-commit",),
+            ).fetchone()
         self.assertIsNone(row)
+        self.assertIsNone(job)
         self.assertEqual(self.request("evt-commit"), (200, b"accepted"))
         self.assertEqual(self.request("evt-commit"), (200, b"duplicate"))
 

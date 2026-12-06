@@ -17,6 +17,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
+| Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
@@ -30,7 +31,8 @@ flowchart LR
     D -- Yes --> F[Parse authenticated JSON]
     F --> G[Read event ID]
     G --> H{Atomic SQLite insert}
-    H -- New ID --> I[200 accepted]
+    H -- New ID --> L[Create queued job]
+    L --> I[200 accepted]
     H -- Same ID and body --> J[200 duplicate]
     H -- Same ID, different body --> K[409 event id conflict]
 ```
@@ -96,7 +98,28 @@ signatures are never accepted by the HTTP receiver.
 
 The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
 
-`accepted` and `duplicate` acknowledge delivery receipt only. This receiver does **not** dispatch events, enqueue business work, or confirm that downstream processing has completed. A durable worker and processing state machine are not implemented.
+`accepted` and `duplicate` acknowledge durable ingestion only; they do not claim
+that downstream work succeeded. A new receipt and its queued processing job are
+committed atomically. The store supports lease-based claiming, completion,
+scheduled retry, terminal failure, and expired-lease crash recovery. A
+long-running worker and application-specific handler are not yet included.
+
+## Processing state model
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> processing: claim lease
+    processing --> succeeded: complete
+    processing --> queued: scheduled retry
+    processing --> failed: terminal failure
+    processing --> processing: recover expired lease
+```
+
+Only one SQLite transaction can claim a job at a time. `attempt_count` increases
+on each claim, including recovery after a worker crash. These mechanics provide
+durable at-least-once infrastructure; they do not claim exactly-once business
+effects.
 
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
@@ -140,7 +163,9 @@ raw-HMAC primitive vector, HTTP behavior, liveness and storage-backed readiness,
 payload limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit, and
-commit-before-acknowledgement behavior.
+commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
+duplicate suppression, concurrent claiming, completion, scheduled retry, and
+expired-lease recovery.
 
 ### Independent cryptographic vector
 
@@ -162,6 +187,7 @@ signed-webhook-delivery/
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
 └── tests/
+    ├── test_processing_queue.py    Lease, retry, transition, and recovery tests
     ├── test_webhook_receiver.py    HTTP, persistence, conflict, and race tests
     ├── test_webhook_signature.py   Cryptographic and input-validation tests
     └── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
@@ -176,7 +202,7 @@ It does **not** yet provide:
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
-- event dispatch, a sender, or retry scheduling.
+- a worker executable, business handler, sender, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
 
