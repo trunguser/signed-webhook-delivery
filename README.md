@@ -70,6 +70,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | ---: | --- | --- |
 | `200` | `accepted` | First authenticated delivery for the event ID |
 | `200` | `duplicate` | Identical authenticated retry; no second acceptance |
+| `200` | `ok` / `ready` | `GET /healthz` process liveness or `GET /readyz` verified storage readiness |
 | `400` | `invalid request` / `invalid JSON` / `invalid event id` | Invalid length, malformed authenticated JSON, or invalid event ID |
 | `401` | `unauthorized` | Signature is absent, malformed, or incorrect |
 | `404` | HTML error page | POST path is not `/webhook` |
@@ -77,6 +78,11 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
+
+`GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
+opens the configured SQLite database and queries the receipt table; it returns
+`503 storage unavailable` if the receiver should be removed from service. The
+readiness response does not expose database paths or SQLite error details.
 
 Keyring mode requires the versioned signature protocol. Senders must synchronize
 their clocks and sign the version, key ID, timestamp, and raw request body. The
@@ -130,7 +136,8 @@ python3 -m unittest discover -s tests -v
 The suite covers timestamp-bound and versioned signatures, authenticated key
 IDs, overlapping rotation keys, stale and future timestamps, timestamp
 tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
-raw-HMAC primitive vector, HTTP behavior, payload limits, restart persistence,
+raw-HMAC primitive vector, HTTP behavior, liveness and storage-backed readiness,
+payload limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit, and
 commit-before-acknowledgement behavior.
@@ -178,6 +185,8 @@ A captured valid request can still be replayed after its database record is remo
 - The event ID is read only after signature verification, so it is part of the authenticated body.
 - SQLite stores the event ID and a SHA-256 digest of the raw body. This distinguishes an identical retry from conflicting signed content.
 - Test servers bind to `127.0.0.1` and use temporary databases. Tests require no external services or real credentials.
+- Liveness intentionally does not query SQLite; readiness does. This distinction
+  avoids restarting a healthy process merely because its dependency is down.
 - Real webhook secrets must never be committed to source control.
 - Key rotation is operator-driven: this project does not fetch keys from a KMS,
   select a sender's active key, or automatically retire old keys.

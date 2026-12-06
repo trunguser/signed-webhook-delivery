@@ -42,3 +42,8 @@ class EventStore:
                 (event_id,),
             ).fetchone()[0]
         return "duplicate" if stored_digest == digest else "conflict"
+
+    def check_ready(self) -> None:
+        """Raise ``sqlite3.Error`` unless the receipt database is usable."""
+        with self._connect() as connection:
+            connection.execute("SELECT 1 FROM received_events LIMIT 1").fetchone()

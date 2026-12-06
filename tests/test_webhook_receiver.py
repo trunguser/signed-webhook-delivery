@@ -85,6 +85,14 @@ class ReceiverTests(unittest.TestCase):
     def test_get_is_not_allowed(self):
         self.assertEqual(self.request(None, method="GET")[0], 405)
 
+    def test_health_and_readiness_endpoints(self):
+        self.assertEqual(
+            self.request(None, method="GET", path="/healthz"), (200, b"ok")
+        )
+        self.assertEqual(
+            self.request(None, method="GET", path="/readyz"), (200, b"ready")
+        )
+
     def test_exact_request_replay_is_acknowledged_as_duplicate(self):
         body = b'{"id":"evt-replay"}'
         self.assertEqual(self.signed_request(body)[1], b"accepted")

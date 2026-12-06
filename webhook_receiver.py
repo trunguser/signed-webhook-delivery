@@ -126,6 +126,17 @@ def make_handler(
             self._reply(200, b"accepted" if result == "new" else b"duplicate")
 
         def do_GET(self):
+            if self.path == "/healthz":
+                self._reply(200, b"ok")
+                return
+            if self.path == "/readyz":
+                try:
+                    store.check_ready()
+                except sqlite3.Error:
+                    self._reply(503, b"storage unavailable")
+                    return
+                self._reply(200, b"ready")
+                return
             self._reply(405, b"method not allowed")
 
         def _reply(self, status: int, message: bytes):

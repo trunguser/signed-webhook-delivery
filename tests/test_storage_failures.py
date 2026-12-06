@@ -115,6 +115,42 @@ class StorageFailureTests(unittest.TestCase):
         ):
             self.assert_sanitized_storage_error(self.request("evt-open"))
 
+    def test_readiness_fails_closed_without_leaking_database_details(self):
+        with patch.object(
+            EventStore,
+            "_connect",
+            side_effect=sqlite3.OperationalError(
+                f"cannot open private database {self.database_path}"
+            ),
+        ):
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_port, timeout=3
+            )
+            try:
+                connection.request("GET", "/readyz")
+                response = connection.getresponse()
+                result = response.status, response.read()
+            finally:
+                connection.close()
+        self.assert_sanitized_storage_error(result)
+
+    def test_liveness_does_not_depend_on_storage(self):
+        with patch.object(
+            EventStore,
+            "_connect",
+            side_effect=sqlite3.OperationalError("database unavailable"),
+        ):
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_port, timeout=3
+            )
+            try:
+                connection.request("GET", "/healthz")
+                response = connection.getresponse()
+                result = response.status, response.read()
+            finally:
+                connection.close()
+        self.assertEqual(result, (200, b"ok"))
+
     def test_insert_failure_returns_sanitized_503(self):
         with patch.object(
             EventStore, "_connect", self._faulting_connect("insert")
