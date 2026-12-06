@@ -1,0 +1,143 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from webhook_sender import DeliveryStore, DeliveryWorker, HttpTransport
+from webhook_worker import RetryPolicy, RunResult
+
+
+class FakeTransport:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = []
+
+    def post(self, url, body, headers, timeout):
+        self.calls.append((url, body, headers, timeout))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+class WebhookSenderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp_directory.name) / "sender.sqlite3")
+        self.store = DeliveryStore(self.database)
+        self.secret = b"sender-secret"
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def enqueue(self, event_id="evt-1"):
+        body = ('{"id":"%s"}' % event_id).encode()
+        self.assertEqual(
+            self.store.enqueue(event_id, "https://example.test/webhook", body, "primary"),
+            "new",
+        )
+        return body
+
+    def row(self, table, event_id="evt-1"):
+        with sqlite3.connect(self.database) as connection:
+            if table == "delivery":
+                return connection.execute(
+                    """
+                    SELECT state, attempt_count, available_at, last_status, last_error
+                    FROM outbound_deliveries WHERE event_id = ?
+                    """, (event_id,)
+                ).fetchone()
+            return connection.execute(
+                """
+                SELECT attempt_number, http_status, error_code
+                FROM delivery_attempts WHERE event_id = ? ORDER BY attempt_number
+                """, (event_id,)
+            ).fetchall()
+
+    def worker(self, outcomes, now=100):
+        transport = FakeTransport(outcomes)
+        worker = DeliveryWorker(
+            self.store, {"primary": self.secret}, transport,
+            retry_policy=RetryPolicy(max_attempts=2, base_delay_seconds=10,
+                                     max_delay_seconds=10, jitter_ratio=0),
+            clock=lambda: now, random_source=lambda: 0.5,
+        )
+        return worker, transport
+
+    def test_success_signs_request_and_records_history(self):
+        body = self.enqueue()
+        worker, transport = self.worker([204])
+        self.assertEqual(worker.run_once(), RunResult.SUCCEEDED)
+        _, sent_body, headers, timeout = transport.calls[0]
+        self.assertEqual(sent_body, body)
+        self.assertEqual(headers["Idempotency-Key"], "evt-1")
+        self.assertEqual(headers["X-Webhook-Key-Id"], "primary")
+        self.assertTrue(headers["X-Hub-Signature-256"].startswith("sha256="))
+        self.assertEqual(timeout, 10)
+        self.assertEqual(self.row("delivery"), ("succeeded", 1, 0, 204, None))
+        self.assertEqual(self.row("attempts"), [(1, 204, None)])
+
+    def test_retryable_status_is_scheduled(self):
+        self.enqueue()
+        worker, _ = self.worker([503])
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(self.row("delivery"), ("queued", 1, 110, 503, None))
+
+    def test_permanent_client_error_is_not_retried(self):
+        self.enqueue()
+        worker, _ = self.worker([400])
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(self.row("delivery"), ("failed", 1, 0, 400, None))
+
+    def test_redirect_is_permanent_and_not_followed(self):
+        self.enqueue()
+        worker, transport = self.worker([302])
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(self.row("delivery"), ("failed", 1, 0, 302, None))
+
+    def test_transport_rejects_insecure_and_credentialed_urls(self):
+        transport = HttpTransport()
+        for url in (
+            "http://example.test/webhook",
+            "https://user:password@example.test/webhook",
+            "https://example.test/webhook#secret",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    transport.post(url, b"{}", {}, 1)
+
+    def test_timeout_is_redacted_and_stops_after_budget(self):
+        self.enqueue()
+        first, _ = self.worker([TimeoutError("private endpoint")], now=100)
+        self.assertEqual(first.run_once(), RunResult.RETRY_SCHEDULED)
+        second, _ = self.worker([TimeoutError("private endpoint")], now=110)
+        self.assertEqual(second.run_once(), RunResult.FAILED)
+        self.assertEqual(self.row("delivery"), ("failed", 2, 0, None, "TimeoutError"))
+        self.assertEqual(
+            self.row("attempts"),
+            [(1, None, "TimeoutError"), (2, None, "TimeoutError")],
+        )
+
+    def test_unknown_key_fails_without_network_call(self):
+        self.store.enqueue(
+            "evt-1", "https://example.test/webhook", b'{}', "retired"
+        )
+        worker, transport = self.worker([])
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(transport.calls, [])
+
+    def test_duplicate_and_conflicting_enqueue_are_distinct(self):
+        body = self.enqueue()
+        self.assertEqual(
+            self.store.enqueue("evt-1", "https://example.test/webhook", body, "primary"),
+            "duplicate",
+        )
+        self.assertEqual(
+            self.store.enqueue("evt-1", "https://other.test/webhook", body, "primary"),
+            "conflict",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

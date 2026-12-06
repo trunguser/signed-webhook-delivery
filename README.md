@@ -18,6 +18,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
+| Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
@@ -134,6 +135,23 @@ tokens, or upstream details. Only the exception class name is stored as a
 bounded diagnostic code. Storage transition failures are raised to the caller
 instead of being mistaken for successful processing.
 
+## Outbound delivery
+
+`DeliveryStore` persists the destination, exact body, key ID, state, attempt
+count, schedule, and bounded attempt history. `DeliveryWorker` signs every
+attempt with a fresh timestamp and the configured v1 key, then sends the event
+with an `Idempotency-Key` matching the event ID.
+
+The sender accepts `2xx` as success; retries `408`, `425`, `429`, `5xx`, and
+network timeouts; and treats other responses as permanent. Redirects are not
+followed, preventing authentication headers from crossing into another origin.
+The production transport requires HTTPS, rejects URL credentials and fragments,
+uses a bounded timeout, and reads only a bounded response prefix.
+
+A timeout does not prove that the receiver rejected the request. Retries retain
+the same idempotency key so a compliant receiver can safely recognize an
+already-processed delivery.
+
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
 ## Run locally
@@ -182,6 +200,9 @@ expired-lease recovery.
 Worker tests cover idle polling, successful processing, capped exponential
 backoff, deterministic jitter, error redaction, and terminal failure after the
 attempt budget is exhausted.
+Sender tests cover v1 headers, durable attempt history, duplicate/conflict
+semantics, retryable and permanent HTTP responses, timeouts, key retirement,
+and attempt-budget exhaustion.
 
 ### Independent cryptographic vector
 
@@ -202,12 +223,14 @@ signed-webhook-delivery/
 ├── event_store.py                  SQLite-backed atomic deduplication
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
+├── webhook_sender.py               Durable HTTPS delivery and attempt history
 ├── webhook_worker.py               Retry policy and single-job worker orchestration
 └── tests/
     ├── test_processing_queue.py    Lease, retry, transition, and recovery tests
     ├── test_webhook_receiver.py    HTTP, persistence, conflict, and race tests
     ├── test_webhook_signature.py   Cryptographic and input-validation tests
     ├── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
+    ├── test_webhook_sender.py      Signing, status policy, and history tests
     └── test_webhook_worker.py      Backoff, redaction, and attempt-budget tests
 ```
 
@@ -220,7 +243,7 @@ It does **not** yet provide:
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
-- a service supervisor, business handler, sender, or distributed queue.
+- a service supervisor, business handler, multi-tenant policy layer, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
 

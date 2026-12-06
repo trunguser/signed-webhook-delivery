@@ -1,0 +1,230 @@
+"""Durable outbound delivery with signed requests and bounded retries."""
+
+import http.client
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from webhook_signature import sign_v1_request
+from webhook_worker import RetryPolicy, RunResult
+
+
+RETRYABLE_STATUS = {408, 425, 429}
+
+
+@dataclass(frozen=True)
+class Delivery:
+    event_id: str
+    url: str
+    body: bytes
+    key_id: str
+    attempt_count: int
+
+
+class DeliveryStore:
+    def __init__(self, database_path: str):
+        self.database_path = str(Path(database_path))
+        with self._connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS outbound_deliveries (
+                    event_id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    body BLOB NOT NULL,
+                    key_id TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued'
+                        CHECK (state IN ('queued','delivering','succeeded','failed')),
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    available_at INTEGER NOT NULL DEFAULT 0,
+                    lease_until INTEGER,
+                    last_status INTEGER,
+                    last_error TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS delivery_attempts (
+                    event_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    attempted_at INTEGER NOT NULL,
+                    http_status INTEGER,
+                    error_code TEXT,
+                    PRIMARY KEY (event_id, attempt_number)
+                )
+                """
+            )
+
+    def _connect(self):
+        connection = sqlite3.connect(self.database_path, timeout=5)
+        connection.execute("PRAGMA busy_timeout = 5000")
+        return connection
+
+    def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO outbound_deliveries
+                    (event_id, url, body, key_id) VALUES (?, ?, ?, ?)
+                """,
+                (event_id, url, body, key_id),
+            )
+            if cursor.rowcount == 1:
+                return "new"
+            row = connection.execute(
+                "SELECT url, body, key_id FROM outbound_deliveries WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+        return "duplicate" if row == (url, body, key_id) else "conflict"
+
+    def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT event_id, url, body, key_id, attempt_count
+                FROM outbound_deliveries
+                WHERE (state = 'queued' AND available_at <= ?)
+                   OR (state = 'delivering' AND lease_until <= ?)
+                ORDER BY available_at, event_id LIMIT 1
+                """,
+                (now, now),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                """
+                UPDATE outbound_deliveries
+                SET state = 'delivering', attempt_count = attempt_count + 1,
+                    lease_until = ?, last_error = NULL
+                WHERE event_id = ?
+                """,
+                (now + lease_seconds, row[0]),
+            )
+        return Delivery(*row[:4], row[4] + 1)
+
+    def finish_attempt(
+        self, delivery: Delivery, now: int, *, status=None, error_code=None,
+        retry_at=None, succeeded=False
+    ) -> None:
+        if succeeded:
+            state, available_at = "succeeded", 0
+        elif retry_at is not None:
+            state, available_at = "queued", retry_at
+        else:
+            state, available_at = "failed", 0
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO delivery_attempts
+                    (event_id, attempt_number, attempted_at, http_status, error_code)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (delivery.event_id, delivery.attempt_count, now, status, error_code),
+            )
+            cursor = connection.execute(
+                """
+                UPDATE outbound_deliveries
+                SET state = ?, available_at = ?, lease_until = NULL,
+                    last_status = ?, last_error = ?
+                WHERE event_id = ? AND state = 'delivering'
+                """,
+                (state, available_at, status, error_code, delivery.event_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("delivery lease was lost")
+
+
+class HttpTransport:
+    def __init__(self, *, allow_http=False):
+        self.allow_http = allow_http
+
+    def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
+        parsed = urlsplit(url)
+        allowed = {"https", "http"} if self.allow_http else {"https"}
+        if parsed.scheme not in allowed or not parsed.hostname:
+            raise ValueError("delivery URL must use an allowed HTTP scheme")
+        if parsed.username or parsed.password or parsed.fragment:
+            raise ValueError("delivery URL must not contain credentials or a fragment")
+        connection_class = (
+            http.client.HTTPSConnection if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = connection_class(parsed.hostname, parsed.port, timeout=timeout)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        try:
+            connection.request("POST", path, body=body, headers=headers)
+            response = connection.getresponse()
+            response.read(4096)
+            return response.status
+        finally:
+            connection.close()
+
+
+class DeliveryWorker:
+    def __init__(self, store, keyring, transport, *, retry_policy=None,
+                 timeout_seconds=10, lease_seconds=30, clock=time.time,
+                 random_source=__import__("random").random):
+        self.store = store
+        self.keyring = dict(keyring)
+        self.transport = transport
+        self.retry_policy = retry_policy or RetryPolicy()
+        self.timeout_seconds = timeout_seconds
+        self.lease_seconds = lease_seconds
+        self.clock = clock
+        self.random_source = random_source
+
+    def run_once(self) -> RunResult:
+        now = int(self.clock())
+        delivery = self.store.claim_next(now, self.lease_seconds)
+        if delivery is None:
+            return RunResult.IDLE
+        secret = self.keyring.get(delivery.key_id)
+        if not secret:
+            self.store.finish_attempt(
+                delivery, now, error_code="UnknownKeyId"
+            )
+            return RunResult.FAILED
+        signature = sign_v1_request(secret, delivery.body, now, delivery.key_id)
+        headers = {
+            "Content-Type": "application/json",
+            "Idempotency-Key": delivery.event_id,
+            "X-Webhook-Version": "v1",
+            "X-Webhook-Key-Id": delivery.key_id,
+            "X-Webhook-Timestamp": str(now),
+            "X-Hub-Signature-256": signature,
+        }
+        try:
+            status = self.transport.post(
+                delivery.url, delivery.body, headers, self.timeout_seconds
+            )
+        except (OSError, TimeoutError) as error:
+            return self._retry_or_fail(
+                delivery, now, error_code=type(error).__name__
+            )
+        if 200 <= status < 300:
+            self.store.finish_attempt(delivery, now, status=status, succeeded=True)
+            return RunResult.SUCCEEDED
+        if status in RETRYABLE_STATUS or 500 <= status < 600:
+            return self._retry_or_fail(delivery, now, status=status)
+        self.store.finish_attempt(delivery, now, status=status)
+        return RunResult.FAILED
+
+    def _retry_or_fail(self, delivery, now, *, status=None, error_code=None):
+        if delivery.attempt_count >= self.retry_policy.max_attempts:
+            self.store.finish_attempt(
+                delivery, now, status=status, error_code=error_code
+            )
+            return RunResult.FAILED
+        delay = self.retry_policy.delay_seconds(
+            delivery.attempt_count, self.random_source()
+        )
+        self.store.finish_attempt(
+            delivery, now, status=status, error_code=error_code,
+            retry_at=now + delay
+        )
+        return RunResult.RETRY_SCHEDULED
