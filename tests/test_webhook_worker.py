@@ -1,0 +1,100 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from event_store import EventStore
+from webhook_worker import RetryPolicy, RunResult, WebhookWorker
+
+
+class WebhookWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.database_path = str(Path(self.temp_directory.name) / "events.sqlite3")
+        self.store = EventStore(self.database_path)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def add_job(self, event_id="evt-1"):
+        body = ('{"id":"%s"}' % event_id).encode()
+        self.assertEqual(self.store.record(event_id, body), "new")
+        return body
+
+    def job_row(self, event_id="evt-1"):
+        with sqlite3.connect(self.database_path) as connection:
+            return connection.execute(
+                """
+                SELECT state, attempt_count, available_at, lease_until, last_error
+                FROM processing_jobs WHERE event_id = ?
+                """,
+                (event_id,),
+            ).fetchone()
+
+    def test_idle_worker_does_not_call_handler(self):
+        calls = []
+        worker = WebhookWorker(self.store, calls.append, clock=lambda: 100)
+        self.assertEqual(worker.run_once(), RunResult.IDLE)
+        self.assertEqual(calls, [])
+
+    def test_successful_handler_completes_job(self):
+        body = self.add_job()
+        handled = []
+        worker = WebhookWorker(self.store, handled.append, clock=lambda: 100)
+        self.assertEqual(worker.run_once(), RunResult.SUCCEEDED)
+        self.assertEqual((handled[0].event_id, handled[0].body), ("evt-1", body))
+        self.assertEqual(self.job_row(), ("succeeded", 1, 0, None, None))
+
+    def test_failure_schedules_exponential_retry_with_jitter(self):
+        self.add_job()
+
+        def fail(_job):
+            raise ConnectionError("private upstream details")
+
+        policy = RetryPolicy(
+            max_attempts=3,
+            base_delay_seconds=10,
+            max_delay_seconds=60,
+            jitter_ratio=0.2,
+        )
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            retry_policy=policy,
+            clock=lambda: 100,
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(self.job_row(), ("queued", 1, 110, None, "ConnectionError"))
+
+    def test_terminal_failure_after_attempt_budget(self):
+        self.add_job()
+        policy = RetryPolicy(max_attempts=2, jitter_ratio=0)
+
+        def fail(_job):
+            raise ValueError("payload content must not be persisted")
+
+        first = WebhookWorker(
+            self.store, fail, retry_policy=policy, clock=lambda: 100
+        )
+        self.assertEqual(first.run_once(), RunResult.RETRY_SCHEDULED)
+        second = WebhookWorker(
+            self.store, fail, retry_policy=policy, clock=lambda: 101
+        )
+        self.assertEqual(second.run_once(), RunResult.FAILED)
+        self.assertEqual(self.job_row(), ("failed", 2, 0, None, "ValueError"))
+
+    def test_retry_policy_caps_backoff(self):
+        policy = RetryPolicy(
+            max_attempts=10,
+            base_delay_seconds=5,
+            max_delay_seconds=20,
+            jitter_ratio=0,
+        )
+        self.assertEqual(policy.delay_seconds(1, 0.5), 5)
+        self.assertEqual(policy.delay_seconds(2, 0.5), 10)
+        self.assertEqual(policy.delay_seconds(20, 0.5), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

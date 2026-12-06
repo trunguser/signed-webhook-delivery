@@ -1,0 +1,93 @@
+"""Lease-based worker orchestration for durable webhook processing jobs."""
+
+import random
+import time
+from dataclasses import dataclass
+from enum import Enum
+
+
+class RunResult(Enum):
+    IDLE = "idle"
+    SUCCEEDED = "succeeded"
+    RETRY_SCHEDULED = "retry_scheduled"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    max_attempts: int = 5
+    base_delay_seconds: int = 1
+    max_delay_seconds: int = 300
+    jitter_ratio: float = 0.2
+
+    def __post_init__(self):
+        if isinstance(self.max_attempts, bool) or self.max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
+        if isinstance(self.base_delay_seconds, bool) or self.base_delay_seconds < 1:
+            raise ValueError("base_delay_seconds must be a positive integer")
+        if self.max_delay_seconds < self.base_delay_seconds:
+            raise ValueError("max_delay_seconds must not be less than base delay")
+        if not 0 <= self.jitter_ratio <= 1:
+            raise ValueError("jitter_ratio must be between zero and one")
+
+    def delay_seconds(self, attempt_count: int, random_value: float) -> int:
+        if attempt_count < 1:
+            raise ValueError("attempt_count must be positive")
+        if not 0 <= random_value < 1:
+            raise ValueError("random_value must be in [0, 1)")
+        exponential = min(
+            self.max_delay_seconds,
+            self.base_delay_seconds * (2 ** (attempt_count - 1)),
+        )
+        multiplier = 1 - self.jitter_ratio + (2 * self.jitter_ratio * random_value)
+        return max(0, round(exponential * multiplier))
+
+
+class WebhookWorker:
+    """Claim one job, invoke a handler, and persist the resulting transition."""
+
+    def __init__(
+        self,
+        store,
+        handler,
+        *,
+        retry_policy=None,
+        lease_seconds: int = 30,
+        clock=time.time,
+        random_source=random.random,
+    ):
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        if isinstance(lease_seconds, bool) or lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        self.store = store
+        self.handler = handler
+        self.retry_policy = retry_policy or RetryPolicy()
+        self.lease_seconds = lease_seconds
+        self.clock = clock
+        self.random_source = random_source
+
+    def run_once(self) -> RunResult:
+        now = int(self.clock())
+        job = self.store.claim_next(now=now, lease_seconds=self.lease_seconds)
+        if job is None:
+            return RunResult.IDLE
+        try:
+            self.handler(job)
+        except Exception as error:  # The job boundary converts handler failure to state.
+            error_code = type(error).__name__
+            if job.attempt_count >= self.retry_policy.max_attempts:
+                if not self.store.fail(job.event_id, error_code):
+                    raise RuntimeError("job lease was lost while recording failure")
+                return RunResult.FAILED
+            delay = self.retry_policy.delay_seconds(
+                job.attempt_count, self.random_source()
+            )
+            if not self.store.fail(
+                job.event_id, error_code, retry_at=now + delay
+            ):
+                raise RuntimeError("job lease was lost while scheduling retry")
+            return RunResult.RETRY_SCHEDULED
+        if not self.store.complete(job.event_id):
+            raise RuntimeError("job lease was lost before completion")
+        return RunResult.SUCCEEDED
