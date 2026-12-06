@@ -1,6 +1,11 @@
 import unittest
 
-from webhook_signature import sign_payload, sign_request, verify_request, verify_signature
+from webhook_signature import (
+    sign_payload,
+    sign_request,
+    verify_request,
+    verify_signature,
+)
 
 
 class WebhookSignatureTests(unittest.TestCase):
@@ -15,42 +20,176 @@ class WebhookSignatureTests(unittest.TestCase):
 
     def test_valid_timestamped_request(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertTrue(verify_request(self.secret, self.body, signature, str(self.timestamp), now=self.timestamp))
+        self.assertTrue(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                str(self.timestamp),
+                now=self.timestamp,
+            )
+        )
 
     def test_modified_body_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(self.secret, b'{"id":"changed"}', signature, self.timestamp, now=self.timestamp))
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                b'{"id":"changed"}',
+                signature,
+                self.timestamp,
+                now=self.timestamp,
+            )
+        )
 
     def test_modified_timestamp_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(self.secret, self.body, signature, self.timestamp + 1, now=self.timestamp))
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp + 1,
+                now=self.timestamp,
+            )
+        )
 
     def test_wrong_secret_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(b"another-secret", self.body, signature, self.timestamp, now=self.timestamp))
+        self.assertFalse(
+            verify_request(
+                b"another-secret",
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp,
+            )
+        )
 
     def test_stale_timestamp_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(self.secret, self.body, signature, self.timestamp, now=self.timestamp + 301))
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp + 301,
+            )
+        )
 
     def test_future_timestamp_outside_tolerance_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(self.secret, self.body, signature, self.timestamp, now=self.timestamp - 301))
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp - 301,
+            )
+        )
 
     def test_malformed_timestamp_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
         for malformed in ("", "1.0", "-1", "abc", "1" * 13):
             with self.subTest(timestamp=malformed):
-                self.assertFalse(verify_request(self.secret, self.body, signature, malformed, now=self.timestamp))
+                self.assertFalse(
+                    verify_request(
+                        self.secret,
+                        self.body,
+                        signature,
+                        malformed,
+                        now=self.timestamp,
+                    )
+                )
 
     def test_missing_or_malformed_signature_is_rejected(self):
         for signature in (None, "", "sha256=wrong"):
             with self.subTest(signature=signature):
-                self.assertFalse(verify_request(self.secret, self.body, signature, self.timestamp, now=self.timestamp))
+                self.assertFalse(
+                    verify_request(
+                        self.secret,
+                        self.body,
+                        signature,
+                        self.timestamp,
+                        now=self.timestamp,
+                    )
+                )
 
     def test_negative_tolerance_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
-        self.assertFalse(verify_request(self.secret, self.body, signature, self.timestamp, now=self.timestamp, tolerance_seconds=-1))
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp,
+                tolerance_seconds=-1,
+            )
+        )
+
+    def test_clock_skew_window_is_inclusive_at_both_boundaries(self):
+        signature = sign_request(self.secret, self.body, self.timestamp)
+        self.assertTrue(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp + 300,
+                tolerance_seconds=300,
+            )
+        )
+        self.assertTrue(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp - 300,
+                tolerance_seconds=300,
+            )
+        )
+
+    def test_clock_skew_one_second_outside_window_is_rejected(self):
+        signature = sign_request(self.secret, self.body, self.timestamp)
+        for current_time in (self.timestamp + 301, self.timestamp - 301):
+            with self.subTest(current_time=current_time):
+                self.assertFalse(
+                    verify_request(
+                        self.secret,
+                        self.body,
+                        signature,
+                        self.timestamp,
+                        now=current_time,
+                        tolerance_seconds=300,
+                    )
+                )
+
+    def test_zero_tolerance_accepts_only_exact_timestamp(self):
+        signature = sign_request(self.secret, self.body, self.timestamp)
+        self.assertTrue(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp,
+                tolerance_seconds=0,
+            )
+        )
+        self.assertFalse(
+            verify_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                now=self.timestamp + 1,
+                tolerance_seconds=0,
+            )
+        )
 
     def test_empty_secret_is_rejected(self):
         with self.assertRaises(ValueError):
