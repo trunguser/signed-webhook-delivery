@@ -4,18 +4,54 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from event_store import EventStore
-from webhook_signature import verify_request
+from webhook_signature import verify_request, verify_v1_request
 
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
 
-def make_handler(secret: bytes, database_path: str, *, clock=time.time, timestamp_tolerance_seconds: int = DEFAULT_TIMESTAMP_TOLERANCE_SECONDS):
-    if not isinstance(secret, bytes) or not secret:
-        raise ValueError("secret must be non-empty bytes")
-    if isinstance(timestamp_tolerance_seconds, bool) or not isinstance(timestamp_tolerance_seconds, int) or timestamp_tolerance_seconds < 0:
+def _validate_keys(keys):
+    if isinstance(keys, bytes):
+        if not keys:
+            raise ValueError("secret must be non-empty bytes")
+        return keys
+    if not isinstance(keys, Mapping) or not keys:
+        raise ValueError("keys must be a non-empty mapping")
+    validated = {}
+    for key_id, secret in keys.items():
+        if (
+            not isinstance(key_id, str)
+            or not key_id
+            or len(key_id) > 64
+            or any(
+                character
+                not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+                for character in key_id
+            )
+        ):
+            raise ValueError("invalid key id")
+        if not isinstance(secret, bytes) or not secret:
+            raise ValueError("secrets must be non-empty bytes")
+        validated[key_id] = secret
+    return validated
+
+
+def make_handler(
+    keys,
+    database_path: str,
+    *,
+    clock=time.time,
+    timestamp_tolerance_seconds: int = DEFAULT_TIMESTAMP_TOLERANCE_SECONDS,
+):
+    keys = _validate_keys(keys)
+    if (
+        isinstance(timestamp_tolerance_seconds, bool)
+        or not isinstance(timestamp_tolerance_seconds, int)
+        or timestamp_tolerance_seconds < 0
+    ):
         raise ValueError("timestamp tolerance must be a non-negative integer")
     store = EventStore(database_path)
 
@@ -41,7 +77,30 @@ def make_handler(secret: bytes, database_path: str, *, clock=time.time, timestam
                 return
             timestamp = self.headers.get("X-Webhook-Timestamp")
             signature = self.headers.get("X-Hub-Signature-256")
-            if not verify_request(secret, body, signature, timestamp, now=int(clock()), tolerance_seconds=timestamp_tolerance_seconds):
+            if isinstance(keys, bytes):
+                authenticated = verify_request(
+                    keys,
+                    body,
+                    signature,
+                    timestamp,
+                    now=int(clock()),
+                    tolerance_seconds=timestamp_tolerance_seconds,
+                )
+            else:
+                key_id = self.headers.get("X-Webhook-Key-Id")
+                version = self.headers.get("X-Webhook-Version")
+                secret = keys.get(key_id) if isinstance(key_id, str) else None
+                authenticated = secret is not None and verify_v1_request(
+                    secret,
+                    body,
+                    signature,
+                    timestamp,
+                    key_id,
+                    version,
+                    now=int(clock()),
+                    tolerance_seconds=timestamp_tolerance_seconds,
+                )
+            if not authenticated:
                 self._reply(401, b"unauthorized")
                 return
             try:
@@ -85,12 +144,37 @@ def main():
     parser.add_argument("--database", default="webhook-events.sqlite3")
     parser.add_argument("--timestamp-tolerance", type=int, default=DEFAULT_TIMESTAMP_TOLERANCE_SECONDS)
     args = parser.parse_args()
-    secret = os.environ.get("WEBHOOK_SECRET")
-    if not secret:
-        parser.error("set WEBHOOK_SECRET to a non-empty value")
+    serialized_keys = os.environ.get("WEBHOOK_KEYS")
+    legacy_secret = os.environ.get("WEBHOOK_SECRET")
+    if serialized_keys:
+        try:
+            configured_keys = json.loads(serialized_keys)
+            if not isinstance(configured_keys, dict):
+                raise ValueError
+            keys = {
+                key_id: secret.encode()
+                for key_id, secret in configured_keys.items()
+                if isinstance(secret, str)
+            }
+            if len(keys) != len(configured_keys):
+                raise ValueError
+            keys = _validate_keys(keys)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parser.error("WEBHOOK_KEYS must be a JSON object of key IDs to non-empty secrets")
+    elif legacy_secret:
+        keys = legacy_secret.encode()
+    else:
+        parser.error("set WEBHOOK_KEYS or WEBHOOK_SECRET")
     if args.timestamp_tolerance < 0:
         parser.error("--timestamp-tolerance must be non-negative")
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(secret.encode(), args.database, timestamp_tolerance_seconds=args.timestamp_tolerance))
+    server = ThreadingHTTPServer(
+        (args.host, args.port),
+        make_handler(
+            keys,
+            args.database,
+            timestamp_tolerance_seconds=args.timestamp_tolerance,
+        ),
+    )
     print(f"Listening on http://{args.host}:{args.port}/webhook", flush=True)
     try:
         server.serve_forever()

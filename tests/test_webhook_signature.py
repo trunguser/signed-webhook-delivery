@@ -3,8 +3,10 @@ import unittest
 from webhook_signature import (
     sign_payload,
     sign_request,
+    sign_v1_request,
     verify_request,
     verify_signature,
+    verify_v1_request,
 )
 
 
@@ -29,6 +31,39 @@ class WebhookSignatureTests(unittest.TestCase):
                 now=self.timestamp,
             )
         )
+
+    def test_valid_v1_request_authenticates_key_id_and_version(self):
+        signature = sign_v1_request(self.secret, self.body, self.timestamp, "primary-2026")
+        self.assertTrue(
+            verify_v1_request(
+                self.secret,
+                self.body,
+                signature,
+                self.timestamp,
+                "primary-2026",
+                "v1",
+                now=self.timestamp,
+            )
+        )
+        for key_id, version in (("secondary-2026", "v1"), ("primary-2026", "v2")):
+            with self.subTest(key_id=key_id, version=version):
+                self.assertFalse(
+                    verify_v1_request(
+                        self.secret,
+                        self.body,
+                        signature,
+                        self.timestamp,
+                        key_id,
+                        version,
+                        now=self.timestamp,
+                    )
+                )
+
+    def test_v1_rejects_unsafe_key_identifiers(self):
+        for key_id in ("", "space key", "../key", "a" * 65):
+            with self.subTest(key_id=key_id):
+                with self.assertRaises(ValueError):
+                    sign_v1_request(self.secret, self.body, self.timestamp, key_id)
 
     def test_modified_body_is_rejected(self):
         signature = sign_request(self.secret, self.body, self.timestamp)
