@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from event_store import EventStore
@@ -56,7 +57,12 @@ def make_handler(secret: bytes, database_path: str):
                 self._reply(400, b"invalid event id")
                 return
 
-            result = store.record(event_id, body)
+            try:
+                result = store.record(event_id, body)
+            except sqlite3.Error:
+                self._reply(503, b"storage unavailable")
+                return
+
             if result == "conflict":
                 self._reply(409, b"event id conflict")
                 return
