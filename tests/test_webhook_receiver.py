@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from webhook_receiver import MAX_BODY_BYTES, make_handler
-from webhook_signature import sign_request
+from webhook_signature import sign_request, sign_v1_request
 
 
 class ReceiverTests(unittest.TestCase):
@@ -85,6 +85,14 @@ class ReceiverTests(unittest.TestCase):
     def test_get_is_not_allowed(self):
         self.assertEqual(self.request(None, method="GET")[0], 405)
 
+    def test_health_and_readiness_endpoints(self):
+        self.assertEqual(
+            self.request(None, method="GET", path="/healthz"), (200, b"ok")
+        )
+        self.assertEqual(
+            self.request(None, method="GET", path="/readyz"), (200, b"ready")
+        )
+
     def test_exact_request_replay_is_acknowledged_as_duplicate(self):
         body = b'{"id":"evt-replay"}'
         self.assertEqual(self.signed_request(body)[1], b"accepted")
@@ -136,6 +144,65 @@ class ReceiverTests(unittest.TestCase):
             worker.join()
         self.assertEqual(results.count((200, b"accepted")), 1)
         self.assertEqual(results.count((200, b"duplicate")), 7)
+
+
+class RotatingKeyReceiverTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp_directory = tempfile.TemporaryDirectory()
+        cls.database_path = str(Path(cls.temp_directory.name) / "rotating.sqlite3")
+        cls.keys = {"old-2026": b"old-secret", "new-2026": b"new-secret"}
+        cls.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(cls.keys, cls.database_path)
+        )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.temp_directory.cleanup()
+
+    def request(self, event_id, key_id, *, secret=None, version="v1"):
+        body = ('{"id":"%s"}' % event_id).encode()
+        timestamp = int(time.time())
+        signing_secret = self.keys[key_id] if secret is None else secret
+        signature = sign_v1_request(signing_secret, body, timestamp, key_id)
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=2
+        )
+        try:
+            connection.request(
+                "POST",
+                "/webhook",
+                body=body,
+                headers={
+                    "X-Webhook-Version": version,
+                    "X-Webhook-Key-Id": key_id,
+                    "X-Webhook-Timestamp": str(timestamp),
+                    "X-Hub-Signature-256": signature,
+                },
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_old_and_new_keys_are_accepted_during_rotation(self):
+        self.assertEqual(self.request("evt-old-key", "old-2026"), (200, b"accepted"))
+        self.assertEqual(self.request("evt-new-key", "new-2026"), (200, b"accepted"))
+
+    def test_unknown_key_and_wrong_protocol_are_rejected_generically(self):
+        self.assertEqual(
+            self.request("evt-unknown", "unknown", secret=b"unknown-secret"),
+            (401, b"unauthorized"),
+        )
+        self.assertEqual(
+            self.request("evt-version", "new-2026", version="v2"),
+            (401, b"unauthorized"),
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,88 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from event_store import EventStore
+
+
+class ProcessingQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.database_path = str(Path(self.temp_directory.name) / "events.sqlite3")
+        self.store = EventStore(self.database_path)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def test_receipt_and_job_are_created_in_one_transaction(self):
+        body = b'{"id":"evt-1"}'
+        self.assertEqual(self.store.record("evt-1", body), "new")
+        with sqlite3.connect(self.database_path) as connection:
+            receipt = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = 'evt-1'"
+            ).fetchone()
+            job = connection.execute(
+                "SELECT state, body FROM processing_jobs WHERE event_id = 'evt-1'"
+            ).fetchone()
+        self.assertEqual(receipt, ("evt-1",))
+        self.assertEqual(job, ("queued", body))
+
+    def test_duplicate_does_not_create_a_second_job(self):
+        body = b'{"id":"evt-duplicate"}'
+        self.assertEqual(self.store.record("evt-duplicate", body), "new")
+        self.assertEqual(self.store.record("evt-duplicate", body), "duplicate")
+        with sqlite3.connect(self.database_path) as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM processing_jobs WHERE event_id = 'evt-duplicate'"
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_claim_complete_and_invalid_transition(self):
+        body = b'{"id":"evt-complete"}'
+        self.store.record("evt-complete", body)
+        job = self.store.claim_next(now=100, lease_seconds=30)
+        self.assertEqual((job.event_id, job.body, job.attempt_count), ("evt-complete", body, 1))
+        self.assertTrue(self.store.complete("evt-complete"))
+        self.assertFalse(self.store.complete("evt-complete"))
+        self.assertIsNone(self.store.claim_next(now=200))
+
+    def test_failed_job_can_be_retried_after_schedule(self):
+        self.store.record("evt-retry", b'{"id":"evt-retry"}')
+        first = self.store.claim_next(now=100)
+        self.assertTrue(self.store.fail(first.event_id, "temporary failure", retry_at=150))
+        self.assertIsNone(self.store.claim_next(now=149))
+        second = self.store.claim_next(now=150)
+        self.assertEqual(second.attempt_count, 2)
+
+    def test_expired_lease_is_recovered_after_crash(self):
+        self.store.record("evt-crash", b'{"id":"evt-crash"}')
+        first = self.store.claim_next(now=100, lease_seconds=10)
+        self.assertIsNone(self.store.claim_next(now=109))
+        recovered = self.store.claim_next(now=110)
+        self.assertEqual(recovered.event_id, first.event_id)
+        self.assertEqual(recovered.attempt_count, 2)
+
+    def test_concurrent_claim_has_one_winner(self):
+        self.store.record("evt-race", b'{"id":"evt-race"}')
+        barrier = threading.Barrier(6)
+        results = []
+        lock = threading.Lock()
+
+        def claim():
+            barrier.wait()
+            result = self.store.claim_next(now=100)
+            with lock:
+                results.append(result)
+
+        workers = [threading.Thread(target=claim) for _ in range(6)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        self.assertEqual(sum(result is not None for result in results), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

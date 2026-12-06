@@ -12,10 +12,12 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Property | Mechanism | Result |
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
+| Key rotation | Versioned signatures with authenticated key IDs | Old and new keys can overlap without trying every secret |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
+| Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
@@ -29,12 +31,26 @@ flowchart LR
     D -- Yes --> F[Parse authenticated JSON]
     F --> G[Read event ID]
     G --> H{Atomic SQLite insert}
-    H -- New ID --> I[200 accepted]
+    H -- New ID --> L[Create queued job]
+    L --> I[200 accepted]
     H -- Same ID and body --> J[200 duplicate]
     H -- Same ID, different body --> K[409 event id conflict]
 ```
 
-The signature is computed over the ASCII Unix timestamp, a literal dot, and the exact raw body: HMAC-SHA256(secret, timestamp + "." + raw_body). The receiver requires X-Webhook-Timestamp and rejects requests more than 300 seconds away from its clock by default. The body remains bytes until verification succeeds; parsing JSON first could change whitespace, encoding, or field order.
+In keyring mode, the signature is computed over the protocol version, key ID,
+ASCII Unix timestamp, and exact raw body:
+
+```text
+HMAC-SHA256(secret, "v1" + "." + key_id + "." + timestamp + "." + raw_body)
+```
+
+The receiver authenticates the version and key ID rather than treating them as
+trusted routing metadata. It requires `X-Webhook-Version`,
+`X-Webhook-Key-Id`, and `X-Webhook-Timestamp`, and rejects requests more than
+300 seconds away from its clock by default. Unknown key IDs and invalid
+signatures share the same generic `401` response. The body remains bytes until
+verification succeeds; parsing JSON first could change whitespace, encoding,
+or field order.
 
 ## HTTP contract
 
@@ -45,6 +61,8 @@ POST /webhook HTTP/1.1
 Host: 127.0.0.1:8080
 Content-Type: application/json
 X-Webhook-Timestamp: 1735689600
+X-Webhook-Version: v1
+X-Webhook-Key-Id: primary-2026
 X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 
 {"event":"build.completed","id":"evt-1"}
@@ -54,6 +72,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | ---: | --- | --- |
 | `200` | `accepted` | First authenticated delivery for the event ID |
 | `200` | `duplicate` | Identical authenticated retry; no second acceptance |
+| `200` | `ok` / `ready` | `GET /healthz` process liveness or `GET /readyz` verified storage readiness |
 | `400` | `invalid request` / `invalid JSON` / `invalid event id` | Invalid length, malformed authenticated JSON, or invalid event ID |
 | `401` | `unauthorized` | Signature is absent, malformed, or incorrect |
 | `404` | HTML error page | POST path is not `/webhook` |
@@ -62,11 +81,45 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `413` | `payload too large` | Body exceeds 64 KiB |
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
 
-The timestamped signature protocol is required; legacy raw-body-only signatures are rejected by the HTTP receiver. Senders must synchronize their clocks and sign the timestamp header together with the raw request body. The default acceptance window is five minutes and can be changed with `--timestamp-tolerance`.
+`GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
+opens the configured SQLite database and queries the receipt table; it returns
+`503 storage unavailable` if the receiver should be removed from service. The
+readiness response does not expose database paths or SQLite error details.
+
+Keyring mode requires the versioned signature protocol. Senders must synchronize
+their clocks and sign the version, key ID, timestamp, and raw request body. The
+default acceptance window is five minutes and can be changed with
+`--timestamp-tolerance`.
+
+For migration, setting only `WEBHOOK_SECRET` keeps the previous timestamp-plus-
+body protocol. It does not support rotation. Setting `WEBHOOK_KEYS` enables the
+versioned protocol and takes precedence if both variables exist. Raw-body-only
+signatures are never accepted by the HTTP receiver.
 
 The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
 
-`accepted` and `duplicate` acknowledge delivery receipt only. This receiver does **not** dispatch events, enqueue business work, or confirm that downstream processing has completed. A durable worker and processing state machine are not implemented.
+`accepted` and `duplicate` acknowledge durable ingestion only; they do not claim
+that downstream work succeeded. A new receipt and its queued processing job are
+committed atomically. The store supports lease-based claiming, completion,
+scheduled retry, terminal failure, and expired-lease crash recovery. A
+long-running worker and application-specific handler are not yet included.
+
+## Processing state model
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> processing: claim lease
+    processing --> succeeded: complete
+    processing --> queued: scheduled retry
+    processing --> failed: terminal failure
+    processing --> processing: recover expired lease
+```
+
+Only one SQLite transaction can claim a job at a time. `attempt_count` increases
+on each claim, including recovery after a worker crash. These mechanics provide
+durable at-least-once infrastructure; they do not claim exactly-once business
+effects.
 
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
@@ -81,6 +134,20 @@ python3 webhook_receiver.py --database webhook-events.sqlite3
 
 It listens on `127.0.0.1:8080` by default. `local-demo-only` is demonstration data, not a production secret.
 
+To rotate keys, configure a JSON object with both the retiring and replacement
+keys, move senders to the replacement key ID, and remove the retiring key only
+after the maximum retry and clock-skew windows have elapsed:
+
+```bash
+export WEBHOOK_KEYS='{"retiring-2026":"old-demo-only","primary-2027":"new-demo-only"}'
+python3 webhook_receiver.py --database webhook-events.sqlite3
+```
+
+Key IDs are 1-64 characters drawn from ASCII letters, digits, `.`, `_`, and `-`.
+Environment variables are a minimal local interface, not a recommendation for
+production secret distribution; production deployments should inject values
+from a secret manager without writing them to source control or logs.
+
 ## Verification
 
 Run the complete suite:
@@ -89,7 +156,16 @@ Run the complete suite:
 python3 -m unittest discover -s tests -v
 ```
 
-The suite covers timestamp-bound signature validation, stale and future timestamps, timestamp tampering, modified bodies, wrong secrets, malformed input, the RFC 4231 raw-HMAC primitive vector, HTTP behavior, payload limits, restart persistence, event-ID conflicts, concurrent delivery, storage open/insert/read/commit failures, sanitized storage errors, retry after a failed commit, and commit-before-acknowledgement behavior.
+The suite covers timestamp-bound and versioned signatures, authenticated key
+IDs, overlapping rotation keys, stale and future timestamps, timestamp
+tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
+raw-HMAC primitive vector, HTTP behavior, liveness and storage-backed readiness,
+payload limits, restart persistence,
+event-ID conflicts, concurrent delivery, storage open/insert/read/commit
+failures, sanitized storage errors, retry after a failed commit, and
+commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
+duplicate suppression, concurrent claiming, completion, scheduled retry, and
+expired-lease recovery.
 
 ### Independent cryptographic vector
 
@@ -111,6 +187,7 @@ signed-webhook-delivery/
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
 └── tests/
+    ├── test_processing_queue.py    Lease, retry, transition, and recovery tests
     ├── test_webhook_receiver.py    HTTP, persistence, conflict, and race tests
     ├── test_webhook_signature.py   Cryptographic and input-validation tests
     └── test_storage_failures.py    SQLite failure, retry, and acknowledgement tests
@@ -124,8 +201,8 @@ It does **not** yet provide:
 
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
-- HTTPS termination, secret rotation, or production deployment hardening;
-- event dispatch, a sender, or retry scheduling.
+- HTTPS termination, external secret management, or production deployment hardening;
+- a worker executable, business handler, sender, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
 
@@ -134,4 +211,8 @@ A captured valid request can still be replayed after its database record is remo
 - The event ID is read only after signature verification, so it is part of the authenticated body.
 - SQLite stores the event ID and a SHA-256 digest of the raw body. This distinguishes an identical retry from conflicting signed content.
 - Test servers bind to `127.0.0.1` and use temporary databases. Tests require no external services or real credentials.
+- Liveness intentionally does not query SQLite; readiness does. This distinction
+  avoids restarting a healthy process merely because its dependency is down.
 - Real webhook secrets must never be committed to source control.
+- Key rotation is operator-driven: this project does not fetch keys from a KMS,
+  select a sender's active key, or automatically retire old keys.

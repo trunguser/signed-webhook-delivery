@@ -2,7 +2,15 @@
 
 import hashlib
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class ProcessingJob:
+    event_id: str
+    body: bytes
+    attempt_count: int
 
 
 class EventStore:
@@ -26,6 +34,26 @@ class EventStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS processing_jobs (
+                    event_id TEXT PRIMARY KEY REFERENCES received_events(event_id),
+                    body BLOB NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued'
+                        CHECK (state IN ('queued', 'processing', 'succeeded', 'failed')),
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    available_at INTEGER NOT NULL DEFAULT 0,
+                    lease_until INTEGER,
+                    last_error TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS processing_jobs_claimable
+                ON processing_jobs (state, available_at, lease_until)
+                """
+            )
 
     def record(self, event_id: str, body: bytes) -> str:
         """Return 'new', 'duplicate', or 'conflict' for an authenticated event."""
@@ -36,9 +64,89 @@ class EventStore:
                 (event_id, digest),
             )
             if cursor.rowcount == 1:
+                connection.execute(
+                    "INSERT INTO processing_jobs (event_id, body) VALUES (?, ?)",
+                    (event_id, body),
+                )
                 return "new"
             stored_digest = connection.execute(
                 "SELECT body_sha256 FROM received_events WHERE event_id = ?",
                 (event_id,),
             ).fetchone()[0]
         return "duplicate" if stored_digest == digest else "conflict"
+
+    def claim_next(self, *, now: int, lease_seconds: int = 30):
+        """Atomically lease one queued job or recover an expired lease."""
+        if isinstance(now, bool) or not isinstance(now, int):
+            raise ValueError("now must be integer Unix seconds")
+        if (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds <= 0
+        ):
+            raise ValueError("lease_seconds must be a positive integer")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT event_id, body, attempt_count
+                FROM processing_jobs
+                WHERE (state = 'queued' AND available_at <= ?)
+                   OR (state = 'processing' AND lease_until <= ?)
+                ORDER BY available_at, event_id
+                LIMIT 1
+                """,
+                (now, now),
+            ).fetchone()
+            if row is None:
+                return None
+            event_id, body, attempt_count = row
+            connection.execute(
+                """
+                UPDATE processing_jobs
+                SET state = 'processing', attempt_count = attempt_count + 1,
+                    lease_until = ?, last_error = NULL
+                WHERE event_id = ?
+                """,
+                (now + lease_seconds, event_id),
+            )
+        return ProcessingJob(event_id, body, attempt_count + 1)
+
+    def complete(self, event_id: str) -> bool:
+        """Mark a leased job successful; return false for an invalid transition."""
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE processing_jobs
+                SET state = 'succeeded', lease_until = NULL, last_error = NULL
+                WHERE event_id = ? AND state = 'processing'
+                """,
+                (event_id,),
+            )
+        return cursor.rowcount == 1
+
+    def fail(self, event_id: str, error: str, *, retry_at=None) -> bool:
+        """Release a lease for bounded retry or mark it terminally failed."""
+        if not isinstance(error, str) or not error:
+            raise ValueError("error must be a non-empty string")
+        if retry_at is not None and (
+            isinstance(retry_at, bool) or not isinstance(retry_at, int)
+        ):
+            raise ValueError("retry_at must be integer Unix seconds")
+        state = "queued" if retry_at is not None else "failed"
+        available_at = retry_at if retry_at is not None else 0
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE processing_jobs
+                SET state = ?, available_at = ?, lease_until = NULL, last_error = ?
+                WHERE event_id = ? AND state = 'processing'
+                """,
+                (state, available_at, error[:512], event_id),
+            )
+        return cursor.rowcount == 1
+
+    def check_ready(self) -> None:
+        """Raise ``sqlite3.Error`` unless the receipt database is usable."""
+        with self._connect() as connection:
+            connection.execute("SELECT 1 FROM received_events LIMIT 1").fetchone()

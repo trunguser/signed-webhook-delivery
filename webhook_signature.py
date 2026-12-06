@@ -7,6 +7,8 @@ import time
 
 SIGNATURE_PATTERN = re.compile(r"sha256=[0-9a-f]{64}\Z")
 TIMESTAMP_PATTERN = re.compile(r"[0-9]{1,12}\Z")
+KEY_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+PROTOCOL_VERSION = "v1"
 
 
 def _validate_secret_and_body(secret: bytes, body: bytes) -> None:
@@ -35,6 +37,29 @@ def sign_request(secret: bytes, body: bytes, timestamp) -> str:
     """Sign the timestamp and exact raw body as one authenticated message."""
     _validate_secret_and_body(secret, body)
     message = _timestamp_text(timestamp).encode("ascii") + b"." + body
+    return "sha256=" + hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
+def _key_id_text(key_id) -> str:
+    if not isinstance(key_id, str) or not KEY_ID_PATTERN.fullmatch(key_id):
+        raise ValueError("key id must contain 1-64 safe ASCII characters")
+    return key_id
+
+
+def sign_v1_request(secret: bytes, body: bytes, timestamp, key_id: str) -> str:
+    """Sign the complete v1 protocol context and exact raw body."""
+    _validate_secret_and_body(secret, body)
+    timestamp_text = _timestamp_text(timestamp)
+    key_id_text = _key_id_text(key_id)
+    message = (
+        PROTOCOL_VERSION.encode("ascii")
+        + b"."
+        + key_id_text.encode("ascii")
+        + b"."
+        + timestamp_text.encode("ascii")
+        + b"."
+        + body
+    )
     return "sha256=" + hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
@@ -67,6 +92,43 @@ def verify_request(
     if abs(current_time - timestamp_value) > tolerance_seconds:
         return False
     expected = sign_request(secret, body, timestamp_text)
+    return hmac.compare_digest(expected, signature)
+
+
+def verify_v1_request(
+    secret: bytes,
+    body: bytes,
+    signature: str,
+    timestamp,
+    key_id,
+    version,
+    *,
+    now=None,
+    tolerance_seconds: int = 300,
+) -> bool:
+    """Verify a v1 request with authenticated version and key identifier."""
+    if version != PROTOCOL_VERSION:
+        return False
+    if not isinstance(secret, bytes) or not secret or not isinstance(body, bytes):
+        return False
+    if not isinstance(signature, str) or not SIGNATURE_PATTERN.fullmatch(signature):
+        return False
+    if (
+        isinstance(tolerance_seconds, bool)
+        or not isinstance(tolerance_seconds, int)
+        or tolerance_seconds < 0
+    ):
+        return False
+    try:
+        timestamp_text = _timestamp_text(timestamp)
+        key_id_text = _key_id_text(key_id)
+        timestamp_value = int(timestamp_text)
+        current_time = int(time.time()) if now is None else int(now)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if abs(current_time - timestamp_value) > tolerance_seconds:
+        return False
+    expected = sign_v1_request(secret, body, timestamp_text, key_id_text)
     return hmac.compare_digest(expected, signature)
 
 
