@@ -25,6 +25,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Container vulnerability gate | Pinned Trivy scan of the tested image | HIGH and CRITICAL findings are preserved; fixable CRITICAL findings block the pull request |
 | Container inventory | CycloneDX SBOM plus image ID and source commit | The retained artifact identifies the tested image and inventories its discovered components |
 | Source analysis | Commit-pinned CodeQL with Python `security-extended` queries | Pull requests, `main`, and weekly scans upload code-scanning results and retain SARIF evidence for 14 days |
+| Workflow dependencies | Full-SHA policy test plus weekly Dependabot checks | Mutable external Action references fail CI while proposed updates still require PR review |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
