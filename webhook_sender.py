@@ -137,17 +137,51 @@ class DeliveryStore:
                 raise RuntimeError("delivery lease was lost")
 
 
-class HttpTransport:
-    def __init__(self, *, allow_http=False):
+class DestinationPolicy:
+    def __init__(self, allowed_origins=(), *, allow_http=False):
         self.allow_http = allow_http
+        self.allowed_origins = frozenset(
+            self._origin(origin, require_origin_only=True)
+            for origin in allowed_origins
+        )
 
-    def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
+    def _origin(self, url: str, *, require_origin_only=False):
+        if not isinstance(url, str) or not url or url != url.strip():
+            raise ValueError("delivery URL must be a non-empty trimmed string")
         parsed = urlsplit(url)
-        allowed = {"https", "http"} if self.allow_http else {"https"}
-        if parsed.scheme not in allowed or not parsed.hostname:
+        schemes = {"https", "http"} if self.allow_http else {"https"}
+        if parsed.scheme not in schemes or not parsed.hostname:
             raise ValueError("delivery URL must use an allowed HTTP scheme")
         if parsed.username or parsed.password or parsed.fragment:
             raise ValueError("delivery URL must not contain credentials or a fragment")
+        try:
+            parsed.hostname.encode("ascii")
+            port = parsed.port
+        except (UnicodeEncodeError, ValueError) as error:
+            raise ValueError("delivery URL contains an invalid host or port") from error
+        if require_origin_only and (
+            parsed.path not in ("", "/") or parsed.query
+        ):
+            raise ValueError("allowed destination must be an origin")
+        default_port = 443 if parsed.scheme == "https" else 80
+        return parsed.scheme, parsed.hostname.lower(), port or default_port
+
+    def validate(self, url: str):
+        parsed = urlsplit(url)
+        origin = self._origin(url)
+        if origin not in self.allowed_origins:
+            raise ValueError("delivery destination is not allowlisted")
+        return parsed
+
+
+class HttpTransport:
+    def __init__(self, allowed_origins=(), *, allow_http=False):
+        self.policy = DestinationPolicy(
+            allowed_origins, allow_http=allow_http
+        )
+
+    def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
+        parsed = self.policy.validate(url)
         connection_class = (
             http.client.HTTPSConnection if parsed.scheme == "https"
             else http.client.HTTPConnection
