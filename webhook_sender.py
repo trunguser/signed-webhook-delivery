@@ -116,6 +116,25 @@ class DeliveryStore:
         else:
             state, available_at = "failed", 0
         with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE outbound_deliveries
+                SET state = ?, available_at = ?, lease_until = NULL,
+                    last_status = ?, last_error = ?
+                WHERE event_id = ? AND state = 'delivering'
+                    AND attempt_count = ?
+                """,
+                (
+                    state,
+                    available_at,
+                    status,
+                    error_code,
+                    delivery.event_id,
+                    delivery.attempt_count,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("delivery lease was lost")
             connection.execute(
                 """
                 INSERT INTO delivery_attempts
@@ -124,17 +143,6 @@ class DeliveryStore:
                 """,
                 (delivery.event_id, delivery.attempt_count, now, status, error_code),
             )
-            cursor = connection.execute(
-                """
-                UPDATE outbound_deliveries
-                SET state = ?, available_at = ?, lease_until = NULL,
-                    last_status = ?, last_error = ?
-                WHERE event_id = ? AND state = 'delivering'
-                """,
-                (state, available_at, status, error_code, delivery.event_id),
-            )
-            if cursor.rowcount != 1:
-                raise RuntimeError("delivery lease was lost")
 
 
 class DestinationPolicy:

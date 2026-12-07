@@ -148,6 +148,26 @@ class WebhookSenderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             DestinationPolicy({"http://127.0.0.1:8080"})
 
+    def test_recovered_delivery_fences_a_stale_result(self):
+        self.enqueue()
+        stale = self.store.claim_next(100, 10)
+        current = self.store.claim_next(110, 10)
+        self.assertEqual(stale.attempt_count, 1)
+        self.assertEqual(current.attempt_count, 2)
+        with self.assertRaisesRegex(RuntimeError, "lease was lost"):
+            self.store.finish_attempt(stale, 111, status=204, succeeded=True)
+        self.assertEqual(self.row("attempts"), [])
+        self.assertEqual(
+            self.row("delivery"),
+            ("delivering", 2, 0, None, None),
+        )
+        self.store.finish_attempt(current, 112, status=204, succeeded=True)
+        self.assertEqual(
+            self.row("delivery"),
+            ("succeeded", 2, 0, 204, None),
+        )
+        self.assertEqual(self.row("attempts"), [(2, 204, None)])
+
     def test_timeout_is_redacted_and_stops_after_budget(self):
         self.enqueue()
         first, _ = self.worker([TimeoutError("private endpoint")], now=100)

@@ -120,9 +120,17 @@ stateDiagram-v2
 ```
 
 Only one SQLite transaction can claim a job at a time. `attempt_count` increases
-on each claim, including recovery after a worker crash. These mechanics provide
-durable at-least-once infrastructure; they do not claim exactly-once business
-effects.
+on each claim, including recovery after a worker crash, and acts as a monotonic
+fencing generation. Completion, retry, and failure transitions must match the
+generation that obtained the lease. If an expired claim finishes after another
+worker has recovered the job, its state transition is rejected. The outbound
+delivery store applies the same rule and records an attempt only after ownership
+has been verified inside the transaction.
+
+These mechanics provide durable at-least-once infrastructure; they do not claim
+exactly-once business effects. A handler can still produce an external side
+effect before losing its lease, so downstream operations need their own
+idempotency boundary.
 
 ## Worker retry policy
 
@@ -203,15 +211,16 @@ payload limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit, and
 commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
-duplicate suppression, concurrent claiming, completion, scheduled retry, and
-expired-lease recovery.
+duplicate suppression, concurrent claiming, completion, scheduled retry,
+expired-lease recovery, and rejection of stale completion and failure results.
 Worker tests cover idle polling, successful processing, capped exponential
 backoff, deterministic jitter, error redaction, and terminal failure after the
 attempt budget is exhausted.
 Sender tests cover v1 headers, durable attempt history, duplicate/conflict
 semantics, retryable and permanent HTTP responses, timeouts, key retirement,
-attempt-budget exhaustion, default-deny destination policy, exact-origin
-matching, port substitution, and explicit local HTTP opt-in.
+attempt-budget exhaustion, stale-lease fencing, attempt-history rollback,
+default-deny destination policy, exact-origin matching, port substitution, and
+explicit local HTTP opt-in.
 
 ### Independent cryptographic vector
 
