@@ -21,6 +21,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
+| Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
@@ -184,6 +185,16 @@ already-processed delivery.
 
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
+Each SQLite component records its own schema version in
+`component_schema_versions`. On startup it checks every required table,
+column declaration, and primary key before registering or accepting that
+version. A compatible unversioned database is adopted as version 1; a partial
+schema, changed key, or unsupported component version fails closed. The receipt
+and outbound components can coexist in one file without sharing a single
+global version number. This is a compatibility gate, not a migration framework:
+a future schema change must provide an explicit, tested migration before its
+version is advanced.
+
 ## Run locally
 
 Use Python 3.10 or newer. The receiver uses only the Python standard library.
@@ -225,8 +236,10 @@ conflicting request framing, required JSON media types, duplicate object keys,
 non-standard numeric constants, liveness and storage-backed readiness, payload
 limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
-failures, sanitized storage errors, retry after a failed commit, and
-commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
+failures, sanitized storage errors, retry after a failed commit,
+commit-before-acknowledgement behavior, independent component schema versions,
+compatible reopen, missing columns, invalid primary keys, and unsupported
+versions. Queue tests cover atomic job creation,
 duplicate suppression, concurrent claiming, completion, scheduled retry,
 expired-lease recovery, and rejection of stale completion and failure results.
 Worker tests cover idle polling, successful processing, capped exponential
@@ -255,6 +268,7 @@ Eight identical, valid deliveries are released simultaneously. SQLite's primary-
 ```text
 signed-webhook-delivery/
 ├── event_store.py                  SQLite-backed atomic deduplication
+├── sqlite_schema.py                Component schema compatibility gate
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
 ├── webhook_sender.py               Durable HTTPS delivery and attempt history
@@ -275,6 +289,7 @@ The receiver rejects modified bodies without a valid signature and acknowledges 
 It does **not** yet provide:
 
 - database cleanup and retention policy;
+- automatic database migrations or downgrade support;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
 - DNS rebinding protection, IP-range classification, or network-layer egress enforcement;
