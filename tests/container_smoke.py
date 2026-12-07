@@ -1,9 +1,9 @@
+import hashlib
+import hmac
 import os
 import time
 import urllib.error
 import urllib.request
-
-from webhook_signature import sign_request
 
 
 BASE_URL = os.environ.get("WEBHOOK_SMOKE_URL", "http://127.0.0.1:18080")
@@ -43,7 +43,12 @@ def main():
     headers = {
         "Content-Type": "application/json",
         "X-Webhook-Timestamp": str(timestamp),
-        "X-Hub-Signature-256": sign_request(SECRET, body, timestamp),
+        "X-Hub-Signature-256": "sha256="
+        + hmac.new(
+            SECRET,
+            str(timestamp).encode("ascii") + b"." + body,
+            hashlib.sha256,
+        ).hexdigest(),
     }
     if request("/webhook", body=body, headers=headers) != (200, b"accepted"):
         raise RuntimeError("first signed delivery was not accepted")
