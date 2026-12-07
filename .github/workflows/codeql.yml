@@ -36,3 +36,11 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
         with:
           category: "/language:python"
+          post-processed-sarif-path: codeql-results
+      - name: Preserve CodeQL results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codeql-python-results
+          path: codeql-results
+          if-no-files-found: error
+          retention-days: 14
