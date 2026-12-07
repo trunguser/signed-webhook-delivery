@@ -29,9 +29,14 @@ class ReceiverTests(unittest.TestCase):
         cls.thread.join()
         cls.temp_directory.cleanup()
 
-    def request(self, body, signature=None, timestamp=None, method="POST", path="/webhook"):
+    def request(
+        self, body, signature=None, timestamp=None, method="POST",
+        path="/webhook", content_type="application/json"
+    ):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
-        headers = {"Content-Type": "application/json"}
+        headers = {}
+        if content_type is not None:
+            headers["Content-Type"] = content_type
         if signature is not None:
             headers["X-Hub-Signature-256"] = signature
         if timestamp is not None:
@@ -104,6 +109,7 @@ class ReceiverTests(unittest.TestCase):
             "host": [("Host", "127.0.0.1")],
             "timestamp": [("X-Webhook-Timestamp", str(timestamp))],
             "signature": [("X-Hub-Signature-256", signature)],
+            "content-type": [("Content-Type", "application/json")],
         }
         for name, duplicate in cases.items():
             with self.subTest(header=name):
@@ -126,6 +132,50 @@ class ReceiverTests(unittest.TestCase):
             self.request_with_raw_headers(body, headers),
             (400, b"ambiguous request"),
         )
+
+    def test_json_media_type_is_required_and_bounded(self):
+        body = b'{"id":"evt-media-type"}'
+        timestamp = int(time.time())
+        signature = sign_request(self.secret, body, timestamp)
+        for content_type in (
+            None,
+            "text/plain",
+            "application/json; profile=webhook",
+            "application/json; charset=utf-8; version=1",
+        ):
+            with self.subTest(content_type=content_type):
+                self.assertEqual(
+                    self.request(
+                        body,
+                        signature,
+                        timestamp,
+                        content_type=content_type,
+                    ),
+                    (415, b"unsupported media type"),
+                )
+        self.assertEqual(
+            self.request(
+                body,
+                signature,
+                timestamp,
+                content_type='application/json; charset="UTF-8"',
+            ),
+            (200, b"accepted"),
+        )
+
+    def test_duplicate_object_keys_and_constants_are_rejected(self):
+        bodies = (
+            b'{"id":"evt-first","id":"evt-second"}',
+            b'{"id":"evt-nested","data":{"role":"reader","role":"admin"}}',
+            b'{"id":"evt-nan","value":NaN}',
+            b'{"id":"evt-infinity","value":Infinity}',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(
+                    self.signed_request(body),
+                    (400, b"invalid JSON"),
+                )
 
     def test_invalid_json_after_valid_signature(self):
         self.assertEqual(self.signed_request(b"not-json")[0], 400)
@@ -232,6 +282,7 @@ class RotatingKeyReceiverTests(unittest.TestCase):
                 "/webhook",
                 body=body,
                 headers={
+                    "Content-Type": "application/json",
                     "X-Webhook-Version": version,
                     "X-Webhook-Key-Id": key_id,
                     "X-Webhook-Timestamp": str(timestamp),

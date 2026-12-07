@@ -13,6 +13,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
 | Request framing | Single-value security headers and no transfer encoding | Ambiguous framing and duplicate authentication metadata are rejected before body processing |
+| JSON semantics | Required JSON media type, unique object keys, and finite standard values | A signed payload has one application-visible object interpretation |
 | Key rotation | Versioned signatures with authenticated key IDs | Old and new keys can overlap without trying every secret |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
@@ -33,13 +34,14 @@ flowchart LR
     D --> E[HMAC timestamp + body]
     E --> F{Constant-time match?}
     F -- No --> G[401 Unauthorized]
-    F -- Yes --> H[Parse authenticated JSON]
-    H --> I[Read event ID]
-    I --> J{Atomic SQLite insert}
-    J -- New ID --> K[Create queued job]
-    K --> L[200 accepted]
-    J -- Same ID and body --> M[200 duplicate]
-    J -- Same ID, different body --> N[409 event id conflict]
+    F -- Yes --> H[Parse strict JSON]
+    H --> I[Reject duplicate keys and constants]
+    I --> J[Read event ID]
+    J --> K{Atomic SQLite insert}
+    K -- New ID --> L[Create queued job]
+    L --> M[200 accepted]
+    K -- Same ID and body --> N[200 duplicate]
+    K -- Same ID, different body --> O[409 event id conflict]
 ```
 
 In keyring mode, the signature is computed over the protocol version, key ID,
@@ -63,7 +65,11 @@ or field order.
 
 ## HTTP contract
 
-Send a JSON object to `POST /webhook`. The object must contain a non-empty string `id` of at most 128 characters.
+Send a JSON object to `POST /webhook` with `Content-Type: application/json`.
+The media type may include only a UTF-8 charset parameter. The object must contain
+a non-empty string `id` of at most 128 characters. Duplicate keys at any nesting
+level and non-standard constants such as `NaN` or `Infinity` are rejected,
+even when the exact bytes carry a valid signature.
 
 ```http
 POST /webhook HTTP/1.1
@@ -88,6 +94,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `405` | `method not allowed` | GET request |
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
+| `415` | `unsupported media type` | Missing or unsupported JSON media type or parameters |
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
 
 `GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
@@ -214,7 +221,8 @@ The suite covers timestamp-bound and versioned signatures, authenticated key
 IDs, overlapping rotation keys, stale and future timestamps, timestamp
 tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
 raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
-conflicting request framing, liveness and storage-backed readiness, payload
+conflicting request framing, required JSON media types, duplicate object keys,
+non-standard numeric constants, liveness and storage-backed readiness, payload
 limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit, and
@@ -277,6 +285,7 @@ A captured valid request can still be replayed after its database record is remo
 ## Engineering notes
 
 - The event ID is read only after signature verification, so it is part of the authenticated body.
+- Strict JSON parsing runs only after authentication and rejects duplicate keys recursively. The same parser rejects duplicate key IDs in `WEBHOOK_KEYS`.
 - SQLite stores the event ID and a SHA-256 digest of the raw body. This distinguishes an identical retry from conflicting signed content.
 - Test servers bind to `127.0.0.1` and use temporary databases. Tests require no external services or real credentials.
 - Liveness intentionally does not query SQLite; readiness does. This distinction
