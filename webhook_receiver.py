@@ -56,11 +56,34 @@ def make_handler(
     store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
+        def _request_headers(self):
+            names = (
+                "Content-Length",
+                "Host",
+                "X-Hub-Signature-256",
+                "X-Webhook-Timestamp",
+                "X-Webhook-Key-Id",
+                "X-Webhook-Version",
+            )
+            values = {}
+            for name in names:
+                entries = self.headers.get_all(name, [])
+                if len(entries) > 1:
+                    return None
+                values[name] = entries[0] if entries else None
+            if self.headers.get_all("Transfer-Encoding", []):
+                return None
+            return values
+
         def do_POST(self):
             if self.path != "/webhook":
                 self.send_error(404)
                 return
-            length = self.headers.get("Content-Length")
+            headers = self._request_headers()
+            if headers is None:
+                self._reply(400, b"ambiguous request")
+                return
+            length = headers["Content-Length"]
             try:
                 size = int(length) if length is not None else -1
             except ValueError:
@@ -75,8 +98,8 @@ def make_handler(
             if len(body) != size:
                 self._reply(400, b"invalid request")
                 return
-            timestamp = self.headers.get("X-Webhook-Timestamp")
-            signature = self.headers.get("X-Hub-Signature-256")
+            timestamp = headers["X-Webhook-Timestamp"]
+            signature = headers["X-Hub-Signature-256"]
             if isinstance(keys, bytes):
                 authenticated = verify_request(
                     keys,
@@ -87,8 +110,8 @@ def make_handler(
                     tolerance_seconds=timestamp_tolerance_seconds,
                 )
             else:
-                key_id = self.headers.get("X-Webhook-Key-Id")
-                version = self.headers.get("X-Webhook-Version")
+                key_id = headers["X-Webhook-Key-Id"]
+                version = headers["X-Webhook-Version"]
                 secret = keys.get(key_id) if isinstance(key_id, str) else None
                 authenticated = secret is not None and verify_v1_request(
                     secret,
