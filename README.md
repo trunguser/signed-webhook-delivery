@@ -12,6 +12,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Property | Mechanism | Result |
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
+| Request framing | Single-value security headers and no transfer encoding | Ambiguous framing and duplicate authentication metadata are rejected before body processing |
 | Key rotation | Versioned signatures with authenticated key IDs | Old and new keys can overlap without trying every secret |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
@@ -26,17 +27,19 @@ This repository studies a specific security boundary: an HMAC signature can auth
 
 ```mermaid
 flowchart LR
-    A[Raw HTTP body + timestamp] --> B[Validate timestamp window]
-    B --> C[HMAC timestamp + body]
-    C --> D{Constant-time match?}
-    D -- No --> E[401 Unauthorized]
-    D -- Yes --> F[Parse authenticated JSON]
-    F --> G[Read event ID]
-    G --> H{Atomic SQLite insert}
-    H -- New ID --> L[Create queued job]
-    L --> I[200 accepted]
-    H -- Same ID and body --> J[200 duplicate]
-    H -- Same ID, different body --> K[409 event id conflict]
+    A[HTTP request] --> B[Reject ambiguous headers]
+    B --> C[Read bounded raw body]
+    C --> D[Validate timestamp window]
+    D --> E[HMAC timestamp + body]
+    E --> F{Constant-time match?}
+    F -- No --> G[401 Unauthorized]
+    F -- Yes --> H[Parse authenticated JSON]
+    H --> I[Read event ID]
+    I --> J{Atomic SQLite insert}
+    J -- New ID --> K[Create queued job]
+    K --> L[200 accepted]
+    J -- Same ID and body --> M[200 duplicate]
+    J -- Same ID, different body --> N[409 event id conflict]
 ```
 
 In keyring mode, the signature is computed over the protocol version, key ID,
@@ -49,7 +52,11 @@ HMAC-SHA256(secret, "v1" + "." + key_id + "." + timestamp + "." + raw_body)
 The receiver authenticates the version and key ID rather than treating them as
 trusted routing metadata. It requires `X-Webhook-Version`,
 `X-Webhook-Key-Id`, and `X-Webhook-Timestamp`, and rejects requests more than
-300 seconds away from its clock by default. Unknown key IDs and invalid
+300 seconds away from its clock by default. Before reading the body, the
+receiver requires a single value for `Host`, `Content-Length`, and every
+authentication header, and rejects `Transfer-Encoding`. This keeps the
+application from choosing one interpretation of duplicated authentication or
+framing metadata while another HTTP component chooses another. Unknown key IDs and invalid
 signatures share the same generic `401` response. The body remains bytes until
 verification succeeds; parsing JSON first could change whitespace, encoding,
 or field order.
@@ -75,7 +82,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `200` | `accepted` | First authenticated delivery for the event ID |
 | `200` | `duplicate` | Identical authenticated retry; no second acceptance |
 | `200` | `ok` / `ready` | `GET /healthz` process liveness or `GET /readyz` verified storage readiness |
-| `400` | `invalid request` / `invalid JSON` / `invalid event id` | Invalid length, malformed authenticated JSON, or invalid event ID |
+| `400` | `invalid request` / `ambiguous request` / `invalid JSON` / `invalid event id` | Invalid framing, duplicate security headers, malformed authenticated JSON, or invalid event ID |
 | `401` | `unauthorized` | Signature is absent, malformed, or incorrect |
 | `404` | HTML error page | POST path is not `/webhook` |
 | `405` | `method not allowed` | GET request |
@@ -206,8 +213,9 @@ python3 -m unittest discover -s tests -v
 The suite covers timestamp-bound and versioned signatures, authenticated key
 IDs, overlapping rotation keys, stale and future timestamps, timestamp
 tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
-raw-HMAC primitive vector, HTTP behavior, liveness and storage-backed readiness,
-payload limits, restart persistence,
+raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
+conflicting request framing, liveness and storage-backed readiness, payload
+limits, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit, and
 commit-before-acknowledgement behavior. Queue tests cover atomic job creation,
