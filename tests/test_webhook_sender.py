@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from webhook_sender import DeliveryStore, DeliveryWorker, HttpTransport
+from webhook_sender import DestinationPolicy, DeliveryStore, DeliveryWorker, HttpTransport
 from webhook_worker import RetryPolicy, RunResult
 
 
@@ -106,6 +106,47 @@ class WebhookSenderTests(unittest.TestCase):
             with self.subTest(url=url):
                 with self.assertRaises(ValueError):
                     transport.post(url, b"{}", {}, 1)
+
+    def test_destination_policy_is_default_deny(self):
+        policy = DestinationPolicy()
+        with self.assertRaisesRegex(ValueError, "not allowlisted"):
+            policy.validate("https://example.test/webhook")
+
+    def test_destination_policy_allows_paths_on_an_exact_origin(self):
+        policy = DestinationPolicy({"https://example.test"})
+        parsed = policy.validate("https://example.test/webhook?source=queue")
+        self.assertEqual(parsed.path, "/webhook")
+        self.assertEqual(parsed.query, "source=queue")
+
+    def test_destination_policy_rejects_host_and_port_substitution(self):
+        policy = DestinationPolicy({"https://example.test:8443"})
+        for url in (
+            "https://other.test:8443/webhook",
+            "https://example.test/webhook",
+            "https://example.test:443/webhook",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(ValueError, "not allowlisted"):
+                    policy.validate(url)
+
+    def test_destination_policy_rejects_non_origin_configuration(self):
+        for origin in (
+            "https://example.test/webhook",
+            "https://example.test?mode=test",
+            "https://user@example.test",
+        ):
+            with self.subTest(origin=origin):
+                with self.assertRaises(ValueError):
+                    DestinationPolicy({origin})
+
+    def test_http_requires_both_opt_in_and_an_exact_origin(self):
+        policy = DestinationPolicy(
+            {"http://127.0.0.1:8080"}, allow_http=True
+        )
+        parsed = policy.validate("http://127.0.0.1:8080/webhook")
+        self.assertEqual(parsed.hostname, "127.0.0.1")
+        with self.assertRaises(ValueError):
+            DestinationPolicy({"http://127.0.0.1:8080"})
 
     def test_timeout_is_redacted_and_stops_after_budget(self):
         self.enqueue()
