@@ -19,6 +19,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
+| Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
 ## Request flow
@@ -148,6 +149,13 @@ followed, preventing authentication headers from crossing into another origin.
 The production transport requires HTTPS, rejects URL credentials and fragments,
 uses a bounded timeout, and reads only a bounded response prefix.
 
+`HttpTransport` is default-deny. Its operator supplies an explicit set of
+allowed origins, and every delivery must match the approved scheme, host, and
+effective port exactly. Paths and queries may vary within an approved origin.
+HTTP requires a separate local-development opt-in as well as an allowlisted
+origin. This boundary limits where the delivery worker is authorized to send;
+it does not claim to detect DNS rebinding or replace egress firewall policy.
+
 A timeout does not prove that the receiver rejected the request. Retries retain
 the same idempotency key so a compliant receiver can safely recognize an
 already-processed delivery.
@@ -202,7 +210,8 @@ backoff, deterministic jitter, error redaction, and terminal failure after the
 attempt budget is exhausted.
 Sender tests cover v1 headers, durable attempt history, duplicate/conflict
 semantics, retryable and permanent HTTP responses, timeouts, key retirement,
-and attempt-budget exhaustion.
+attempt-budget exhaustion, default-deny destination policy, exact-origin
+matching, port substitution, and explicit local HTTP opt-in.
 
 ### Independent cryptographic vector
 
@@ -243,6 +252,7 @@ It does **not** yet provide:
 - database cleanup and retention policy;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
+- DNS rebinding protection, IP-range classification, or network-layer egress enforcement;
 - a service supervisor, business handler, multi-tenant policy layer, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
