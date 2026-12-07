@@ -44,14 +44,14 @@ class ProcessingQueueTests(unittest.TestCase):
         self.store.record("evt-complete", body)
         job = self.store.claim_next(now=100, lease_seconds=30)
         self.assertEqual((job.event_id, job.body, job.attempt_count), ("evt-complete", body, 1))
-        self.assertTrue(self.store.complete("evt-complete"))
-        self.assertFalse(self.store.complete("evt-complete"))
+        self.assertTrue(self.store.complete(job))
+        self.assertFalse(self.store.complete(job))
         self.assertIsNone(self.store.claim_next(now=200))
 
     def test_failed_job_can_be_retried_after_schedule(self):
         self.store.record("evt-retry", b'{"id":"evt-retry"}')
         first = self.store.claim_next(now=100)
-        self.assertTrue(self.store.fail(first.event_id, "temporary failure", retry_at=150))
+        self.assertTrue(self.store.fail(first, "temporary failure", retry_at=150))
         self.assertIsNone(self.store.claim_next(now=149))
         second = self.store.claim_next(now=150)
         self.assertEqual(second.attempt_count, 2)
@@ -63,6 +63,24 @@ class ProcessingQueueTests(unittest.TestCase):
         recovered = self.store.claim_next(now=110)
         self.assertEqual(recovered.event_id, first.event_id)
         self.assertEqual(recovered.attempt_count, 2)
+
+    def test_recovered_claim_fences_stale_completion_and_failure(self):
+        self.store.record("evt-fenced", b'{"id":"evt-fenced"}')
+        stale = self.store.claim_next(now=100, lease_seconds=10)
+        current = self.store.claim_next(now=110, lease_seconds=10)
+        self.assertEqual(stale.attempt_count, 1)
+        self.assertEqual(current.attempt_count, 2)
+        self.assertFalse(self.store.complete(stale))
+        self.assertFalse(self.store.fail(stale, "late failure", retry_at=200))
+        self.assertTrue(self.store.complete(current))
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                """
+                SELECT state, attempt_count, lease_until, last_error
+                FROM processing_jobs WHERE event_id = 'evt-fenced'
+                """
+            ).fetchone()
+        self.assertEqual(row, ("succeeded", 2, None, None))
 
     def test_concurrent_claim_has_one_winner(self):
         self.store.record("evt-race", b'{"id":"evt-race"}')
