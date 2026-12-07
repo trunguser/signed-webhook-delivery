@@ -20,6 +20,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
+| Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
@@ -302,6 +303,7 @@ A captured valid request can still be replayed after its database record is remo
 - The event ID is read only after signature verification, so it is part of the authenticated body.
 - Strict JSON parsing runs only after authentication and rejects duplicate keys recursively. The same parser rejects duplicate key IDs in `WEBHOOK_KEYS`.
 - SQLite stores the event ID and a SHA-256 digest of the raw body. This distinguishes an identical retry from conflicting signed content.
+- Every store connection verifies SQLite foreign-key enforcement before use. The receipt-to-job relationship is therefore an enforced runtime invariant rather than schema documentation only.
 - Test servers bind to `127.0.0.1` and use temporary databases. Tests require no external services or real credentials.
 - Liveness intentionally does not query SQLite; readiness does. This distinction
   avoids restarting a healthy process merely because its dependency is down.
