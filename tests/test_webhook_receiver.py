@@ -43,6 +43,20 @@ class ReceiverTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def request_with_raw_headers(self, body, headers):
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=2
+        )
+        try:
+            conn.putrequest("POST", "/webhook", skip_host=True)
+            for name, value in headers:
+                conn.putheader(name, value)
+            conn.endheaders(body)
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+
     def signed_request(self, body, timestamp=None):
         timestamp = int(time.time()) if timestamp is None else timestamp
         return self.request(body, sign_request(self.secret, body, timestamp), timestamp)
@@ -73,6 +87,45 @@ class ReceiverTests(unittest.TestCase):
         body = b'{"id":"evt-malformed-time"}'
         signature = sign_request(self.secret, body, int(time.time()))
         self.assertEqual(self.request(body, signature, "not-a-timestamp")[0], 401)
+
+    def test_duplicate_security_headers_are_rejected(self):
+        body = b'{"id":"evt-ambiguous"}'
+        timestamp = int(time.time())
+        signature = sign_request(self.secret, body, timestamp)
+        base = [
+            ("Host", "127.0.0.1"),
+            ("Content-Length", str(len(body))),
+            ("Content-Type", "application/json"),
+            ("X-Webhook-Timestamp", str(timestamp)),
+            ("X-Hub-Signature-256", signature),
+        ]
+        cases = {
+            "content-length": [("Content-Length", str(len(body)))],
+            "host": [("Host", "127.0.0.1")],
+            "timestamp": [("X-Webhook-Timestamp", str(timestamp))],
+            "signature": [("X-Hub-Signature-256", signature)],
+        }
+        for name, duplicate in cases.items():
+            with self.subTest(header=name):
+                self.assertEqual(
+                    self.request_with_raw_headers(body, base + duplicate),
+                    (400, b"ambiguous request"),
+                )
+
+    def test_transfer_encoding_with_content_length_is_rejected(self):
+        body = b'{"id":"evt-transfer-encoding"}'
+        timestamp = int(time.time())
+        headers = [
+            ("Host", "127.0.0.1"),
+            ("Content-Length", str(len(body))),
+            ("Transfer-Encoding", "chunked"),
+            ("X-Webhook-Timestamp", str(timestamp)),
+            ("X-Hub-Signature-256", sign_request(self.secret, body, timestamp)),
+        ]
+        self.assertEqual(
+            self.request_with_raw_headers(body, headers),
+            (400, b"ambiguous request"),
+        )
 
     def test_invalid_json_after_valid_signature(self):
         self.assertEqual(self.signed_request(b"not-json")[0], 400)
