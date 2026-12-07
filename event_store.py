@@ -154,7 +154,8 @@ class EventStore:
             cursor = connection.execute(
                 """
                 UPDATE processing_jobs
-                SET state = 'succeeded', lease_until = NULL, last_error = NULL
+                SET state = 'succeeded', body = X'', lease_until = NULL,
+                    last_error = NULL
                 WHERE event_id = ? AND state = 'processing'
                     AND attempt_count = ?
                 """,
@@ -176,7 +177,9 @@ class EventStore:
             cursor = connection.execute(
                 """
                 UPDATE processing_jobs
-                SET state = ?, available_at = ?, lease_until = NULL, last_error = ?
+                SET state = ?, available_at = ?, lease_until = NULL,
+                    last_error = ?,
+                    body = CASE WHEN ? = 'failed' THEN X'' ELSE body END
                 WHERE event_id = ? AND state = 'processing'
                     AND attempt_count = ?
                 """,
@@ -184,6 +187,7 @@ class EventStore:
                     state,
                     available_at,
                     error[:512],
+                    state,
                     job.event_id,
                     job.attempt_count,
                 ),
