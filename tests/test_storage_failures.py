@@ -77,6 +77,7 @@ class StorageFailureTests(unittest.TestCase):
                 "/webhook",
                 body=body,
                 headers={
+                    "Content-Type": "application/json",
                     "X-Hub-Signature-256": sign_request(self.secret, body, timestamp),
                     "X-Webhook-Timestamp": str(timestamp),
                 },
