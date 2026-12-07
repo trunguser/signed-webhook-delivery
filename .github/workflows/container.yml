@@ -40,6 +40,31 @@ jobs:
           persist-credentials: false
       - name: Build image
         run: docker build --tag signed-webhook-delivery:ci .
+      - name: Generate container vulnerability report
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: signed-webhook-delivery:ci
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+      - name: Preserve vulnerability report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: trivy-container-results
+          path: trivy-results.sarif
+          if-no-files-found: error
+          retention-days: 14
+      - name: Enforce fixable critical vulnerability gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: signed-webhook-delivery:ci
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
       - name: Start restricted container
         env:
           WEBHOOK_SMOKE_SECRET: ci-only-secret
