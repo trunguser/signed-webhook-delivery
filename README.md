@@ -22,6 +22,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
 | Runtime isolation | Non-root container, read-only root filesystem, dropped capabilities, and writable data volume | The service runs with a narrower container boundary while SQLite retains durable storage |
+| Container vulnerability gate | Pinned Trivy scan of the tested image | HIGH and CRITICAL findings are preserved; fixable CRITICAL findings block the pull request |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
@@ -155,6 +156,14 @@ The built-in health check calls `/readyz`, so it verifies database access rather
 than process liveness alone. The CI smoke test builds the image, verifies these
 runtime restrictions, sends one valid signed delivery, and confirms that the
 same delivery is returned as `duplicate`.
+
+The container workflow also scans the exact image used by the smoke test with a
+commit-pinned Trivy Action. It preserves HIGH and CRITICAL findings as a SARIF
+artifact for 14 days and fails when a CRITICAL vulnerability has an available
+fix. Unfixed findings remain visible in the report but do not create an
+unresolvable merge gate. A passing scan is evidence about the scanner database,
+image contents, and policy at that run time; it is not a claim that the service
+has no vulnerabilities.
 
 The example secret is not suitable for deployment. Runtime secret injection,
 TLS termination, image registry policy, vulnerability scanning, and orchestration
