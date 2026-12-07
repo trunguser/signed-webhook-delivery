@@ -112,20 +112,23 @@ class EventStore:
             )
         return ProcessingJob(event_id, body, attempt_count + 1)
 
-    def complete(self, event_id: str) -> bool:
-        """Mark a leased job successful; return false for an invalid transition."""
+    def complete(self, job: ProcessingJob) -> bool:
+        """Mark the current claim successful; reject an obsolete claim."""
+        if not isinstance(job, ProcessingJob):
+            raise TypeError("job must be a ProcessingJob")
         with self._connect() as connection:
             cursor = connection.execute(
                 """
                 UPDATE processing_jobs
                 SET state = 'succeeded', lease_until = NULL, last_error = NULL
                 WHERE event_id = ? AND state = 'processing'
+                    AND attempt_count = ?
                 """,
-                (event_id,),
+                (job.event_id, job.attempt_count),
             )
         return cursor.rowcount == 1
 
-    def fail(self, event_id: str, error: str, *, retry_at=None) -> bool:
+    def fail(self, job: ProcessingJob, error: str, *, retry_at=None) -> bool:
         """Release a lease for bounded retry or mark it terminally failed."""
         if not isinstance(error, str) or not error:
             raise ValueError("error must be a non-empty string")
@@ -141,8 +144,15 @@ class EventStore:
                 UPDATE processing_jobs
                 SET state = ?, available_at = ?, lease_until = NULL, last_error = ?
                 WHERE event_id = ? AND state = 'processing'
+                    AND attempt_count = ?
                 """,
-                (state, available_at, error[:512], event_id),
+                (
+                    state,
+                    available_at,
+                    error[:512],
+                    job.event_id,
+                    job.attempt_count,
+                ),
             )
         return cursor.rowcount == 1
 

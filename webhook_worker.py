@@ -77,17 +77,17 @@ class WebhookWorker:
         except Exception as error:  # The job boundary converts handler failure to state.
             error_code = type(error).__name__
             if job.attempt_count >= self.retry_policy.max_attempts:
-                if not self.store.fail(job.event_id, error_code):
+                if not self.store.fail(job, error_code):
                     raise RuntimeError("job lease was lost while recording failure")
                 return RunResult.FAILED
             delay = self.retry_policy.delay_seconds(
                 job.attempt_count, self.random_source()
             )
             if not self.store.fail(
-                job.event_id, error_code, retry_at=now + delay
+                job, error_code, retry_at=now + delay
             ):
                 raise RuntimeError("job lease was lost while scheduling retry")
             return RunResult.RETRY_SCHEDULED
-        if not self.store.complete(job.event_id):
+        if not self.store.complete(job):
             raise RuntimeError("job lease was lost before completion")
         return RunResult.SUCCEEDED
