@@ -13,6 +13,47 @@ from webhook_signature import verify_request, verify_v1_request
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
 
+
+class InvalidJsonValue(ValueError):
+    pass
+
+
+def _object_without_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise InvalidJsonValue("duplicate object key")
+        result[key] = value
+    return result
+
+
+def _reject_nonstandard_constant(_value):
+    raise InvalidJsonValue("non-standard JSON constant")
+
+
+def _strict_json_loads(value):
+    return json.loads(
+        value,
+        object_pairs_hook=_object_without_duplicate_keys,
+        parse_constant=_reject_nonstandard_constant,
+    )
+
+
+def _is_json_content_type(value):
+    if not isinstance(value, str):
+        return False
+    parts = [part.strip() for part in value.split(";")]
+    if not parts or parts[0].lower() != "application/json":
+        return False
+    if len(parts) == 1:
+        return True
+    if len(parts) != 2:
+        return False
+    name, separator, parameter = parts[1].partition("=")
+    if separator != "=" or name.strip().lower() != "charset":
+        return False
+    return parameter.strip().strip('"').lower() == "utf-8"
+
 def _validate_keys(keys):
     if isinstance(keys, bytes):
         if not keys:
@@ -59,6 +100,7 @@ def make_handler(
         def _request_headers(self):
             names = (
                 "Content-Length",
+                "Content-Type",
                 "Host",
                 "X-Hub-Signature-256",
                 "X-Webhook-Timestamp",
@@ -82,6 +124,9 @@ def make_handler(
             headers = self._request_headers()
             if headers is None:
                 self._reply(400, b"ambiguous request")
+                return
+            if not _is_json_content_type(headers["Content-Type"]):
+                self._reply(415, b"unsupported media type")
                 return
             length = headers["Content-Length"]
             try:
@@ -127,8 +172,8 @@ def make_handler(
                 self._reply(401, b"unauthorized")
                 return
             try:
-                event = json.loads(body)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+                event = _strict_json_loads(body)
+            except (UnicodeDecodeError, json.JSONDecodeError, InvalidJsonValue):
                 self._reply(400, b"invalid JSON")
                 return
             if not isinstance(event, dict):
@@ -182,7 +227,7 @@ def main():
     legacy_secret = os.environ.get("WEBHOOK_SECRET")
     if serialized_keys:
         try:
-            configured_keys = json.loads(serialized_keys)
+            configured_keys = _strict_json_loads(serialized_keys)
             if not isinstance(configured_keys, dict):
                 raise ValueError
             keys = {
@@ -193,7 +238,7 @@ def main():
             if len(keys) != len(configured_keys):
                 raise ValueError
             keys = _validate_keys(keys)
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (json.JSONDecodeError, InvalidJsonValue, TypeError, ValueError):
             parser.error("WEBHOOK_KEYS must be a JSON object of key IDs to non-empty secrets")
     elif legacy_secret:
         keys = legacy_secret.encode()
