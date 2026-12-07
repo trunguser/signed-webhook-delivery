@@ -5,6 +5,8 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlite_schema import ensure_component_schema
+
 
 @dataclass(frozen=True)
 class ProcessingJob:
@@ -47,6 +49,31 @@ class EventStore:
                     last_error TEXT
                 )
                 """
+            )
+            ensure_component_schema(
+                connection,
+                "event_store",
+                1,
+                {
+                    "received_events": {
+                        "event_id": "TEXT",
+                        "body_sha256": "TEXT",
+                        "received_at": "TEXT",
+                    },
+                    "processing_jobs": {
+                        "event_id": "TEXT",
+                        "body": "BLOB",
+                        "state": "TEXT",
+                        "attempt_count": "INTEGER",
+                        "available_at": "INTEGER",
+                        "lease_until": "INTEGER",
+                        "last_error": "TEXT",
+                    },
+                },
+                {
+                    "received_events": {"event_id"},
+                    "processing_jobs": {"event_id"},
+                },
             )
             connection.execute(
                 """
