@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sqlite_schema import ensure_component_schema
 from webhook_signature import sign_v1_request
 from webhook_worker import RetryPolicy, RunResult
 
@@ -55,6 +56,37 @@ class DeliveryStore:
                     PRIMARY KEY (event_id, attempt_number)
                 )
                 """
+            )
+
+            ensure_component_schema(
+                connection,
+                "delivery_store",
+                1,
+                {
+                    "outbound_deliveries": {
+                        "event_id": "TEXT",
+                        "url": "TEXT",
+                        "body": "BLOB",
+                        "key_id": "TEXT",
+                        "state": "TEXT",
+                        "attempt_count": "INTEGER",
+                        "available_at": "INTEGER",
+                        "lease_until": "INTEGER",
+                        "last_status": "INTEGER",
+                        "last_error": "TEXT",
+                    },
+                    "delivery_attempts": {
+                        "event_id": "TEXT",
+                        "attempt_number": "INTEGER",
+                        "attempted_at": "INTEGER",
+                        "http_status": "INTEGER",
+                        "error_code": "TEXT",
+                    },
+                },
+                {
+                    "outbound_deliveries": {"event_id"},
+                    "delivery_attempts": {"event_id", "attempt_number"},
+                },
             )
 
     def _connect(self):
