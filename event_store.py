@@ -22,8 +22,15 @@ class EventStore:
 
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+        try:
+            connection.execute("PRAGMA busy_timeout = 5000")
+            connection.execute("PRAGMA foreign_keys = ON")
+            if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                raise sqlite3.OperationalError("foreign key enforcement unavailable")
+            return connection
+        except Exception:
+            connection.close()
+            raise
 
     def _initialize(self):
         with self._connect() as connection:
