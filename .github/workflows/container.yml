@@ -40,6 +40,35 @@ jobs:
           persist-credentials: false
       - name: Build image
         run: docker build --tag signed-webhook-delivery:ci .
+      - name: Record image identity
+        run: |
+          mkdir -p container-evidence
+          docker image inspect signed-webhook-delivery:ci > container-evidence/image-inspect.json
+          python3 container_evidence.py record \
+            container-evidence/image-inspect.json \
+            container-evidence/subject.json \
+            --image-ref signed-webhook-delivery:ci \
+            --source-commit "${GITHUB_SHA}"
+      - name: Generate CycloneDX SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: signed-webhook-delivery:ci
+          format: cyclonedx
+          output: container-evidence/sbom.cdx.json
+          exit-code: "0"
+      - name: Validate supply-chain evidence
+        run: |
+          python3 container_evidence.py validate \
+            container-evidence/image-inspect.json \
+            container-evidence/subject.json \
+            container-evidence/sbom.cdx.json
+      - name: Preserve supply-chain evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: container-supply-chain-evidence
+          path: container-evidence
+          if-no-files-found: error
+          retention-days: 14
       - name: Generate container vulnerability report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
@@ -49,6 +78,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: "0"
+          skip-setup-trivy: true
       - name: Preserve vulnerability report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

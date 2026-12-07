@@ -23,6 +23,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
 | Runtime isolation | Non-root container, read-only root filesystem, dropped capabilities, and writable data volume | The service runs with a narrower container boundary while SQLite retains durable storage |
 | Container vulnerability gate | Pinned Trivy scan of the tested image | HIGH and CRITICAL findings are preserved; fixable CRITICAL findings block the pull request |
+| Container inventory | CycloneDX SBOM plus image ID and source commit | The retained artifact identifies the tested image and inventories its discovered components |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
@@ -156,6 +157,14 @@ The built-in health check calls `/readyz`, so it verifies database access rather
 than process liveness alone. The CI smoke test builds the image, verifies these
 runtime restrictions, sends one valid signed delivery, and confirms that the
 same delivery is returned as `duplicate`.
+
+The workflow records the local image ID, image tag, and full source commit, then
+generates a CycloneDX SBOM for that same tag. A repository-owned validator rejects
+a mismatched image identity, missing tag, malformed source commit, invalid SBOM
+format, or empty component inventory. The inspect record, subject record, and
+SBOM are retained together as the `container-supply-chain-evidence` artifact for
+14 days. This establishes traceability inside one workflow run; it is not a
+registry signature or a provenance attestation.
 
 The container workflow also scans the exact image used by the smoke test with a
 commit-pinned Trivy Action. It preserves HIGH and CRITICAL findings as a SARIF
