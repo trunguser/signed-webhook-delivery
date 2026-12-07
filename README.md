@@ -21,6 +21,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
+| Runtime isolation | Non-root container, read-only root filesystem, dropped capabilities, and writable data volume | The service runs with a narrower container boundary while SQLite retains durable storage |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
 | Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
@@ -122,6 +123,42 @@ committed atomically. `WebhookWorker` claims one job, invokes an injected
 application handler, and persists completion, bounded retry, or terminal
 failure. A deployment-specific service loop and business handler remain outside
 the core.
+
+## Container runtime
+
+Build the receiver image:
+
+```bash
+docker build --tag signed-webhook-delivery:local .
+```
+
+Run it with a disposable development secret and a dedicated SQLite volume:
+
+```bash
+docker volume create webhook-data
+docker run --rm \
+  --name webhook-runtime \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+  --mount source=webhook-data,target=/data \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  --pids-limit 128 \
+  --env WEBHOOK_SECRET=replace-for-local-testing \
+  --publish 127.0.0.1:8080:8080 \
+  signed-webhook-delivery:local
+```
+
+The image runs as UID and GID `10001`. Application files and the container root
+filesystem are read-only; only the named `/data` volume stores SQLite state.
+The built-in health check calls `/readyz`, so it verifies database access rather
+than process liveness alone. The CI smoke test builds the image, verifies these
+runtime restrictions, sends one valid signed delivery, and confirms that the
+same delivery is returned as `duplicate`.
+
+The example secret is not suitable for deployment. Runtime secret injection,
+TLS termination, image registry policy, vulnerability scanning, and orchestration
+remain deployment responsibilities.
 
 ## Processing state model
 

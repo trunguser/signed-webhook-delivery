@@ -1,0 +1,71 @@
+name: Container runtime
+
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/container.yml"
+      - "tests/container_smoke.py"
+      - "webhook_receiver.py"
+      - "event_store.py"
+      - "sqlite_schema.py"
+      - "webhook_signature.py"
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/container.yml"
+      - "tests/container_smoke.py"
+      - "webhook_receiver.py"
+      - "event_store.py"
+      - "sqlite_schema.py"
+      - "webhook_signature.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build --tag signed-webhook-delivery:ci .
+      - name: Start restricted container
+        env:
+          WEBHOOK_SMOKE_SECRET: ci-only-secret
+        run: |
+          docker volume create webhook-data
+          docker run --detach             --name webhook-runtime             --read-only             --tmpfs /tmp:rw,noexec,nosuid,size=16m             --mount source=webhook-data,target=/data             --cap-drop ALL             --security-opt no-new-privileges:true             --pids-limit 128             --env WEBHOOK_SECRET="${WEBHOOK_SMOKE_SECRET}"             --publish 127.0.0.1:18080:8080             signed-webhook-delivery:ci
+      - name: Verify runtime restrictions
+        run: |
+          test "$(docker inspect --format '{{.Config.User}}' webhook-runtime)" = "10001:10001"
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' webhook-runtime)" = "true"
+          test "$(docker inspect --format '{{json .HostConfig.CapDrop}}' webhook-runtime)" = '["ALL"]'
+          if docker exec webhook-runtime sh -c 'touch /app/write-test'; then
+            exit 1
+          fi
+          docker exec webhook-runtime sh -c 'test -w /data'
+      - name: Exercise signed delivery
+        env:
+          WEBHOOK_SMOKE_SECRET: ci-only-secret
+        run: python3 tests/container_smoke.py
+      - name: Show container state
+        if: always()
+        run: |
+          docker inspect --format '{{json .State}}' webhook-runtime || true
+          docker logs webhook-runtime || true
+      - name: Remove runtime
+        if: always()
+        run: |
+          docker rm --force webhook-runtime || true
+          docker volume rm webhook-data || true
