@@ -47,14 +47,38 @@ class ProcessingQueueTests(unittest.TestCase):
         self.assertTrue(self.store.complete(job))
         self.assertFalse(self.store.complete(job))
         self.assertIsNone(self.store.claim_next(now=200))
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT state, body FROM processing_jobs WHERE event_id = 'evt-complete'"
+            ).fetchone()
+            receipt = connection.execute(
+                "SELECT body_sha256 FROM received_events WHERE event_id = 'evt-complete'"
+            ).fetchone()
+        self.assertEqual(row, ("succeeded", b""))
+        self.assertIsNotNone(receipt[0])
+        self.assertEqual(self.store.record("evt-complete", body), "duplicate")
 
     def test_failed_job_can_be_retried_after_schedule(self):
-        self.store.record("evt-retry", b'{"id":"evt-retry"}')
+        body = b'{"id":"evt-retry"}'
+        self.store.record("evt-retry", body)
         first = self.store.claim_next(now=100)
         self.assertTrue(self.store.fail(first, "temporary failure", retry_at=150))
         self.assertIsNone(self.store.claim_next(now=149))
         second = self.store.claim_next(now=150)
         self.assertEqual(second.attempt_count, 2)
+        self.assertEqual(second.body, body)
+
+    def test_terminal_failure_discards_payload(self):
+        body = b'{"id":"evt-failed"}'
+        self.store.record("evt-failed", body)
+        job = self.store.claim_next(now=100)
+        self.assertTrue(self.store.fail(job, "permanent failure"))
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT state, body FROM processing_jobs WHERE event_id = 'evt-failed'"
+            ).fetchone()
+        self.assertEqual(row, ("failed", b""))
+        self.assertEqual(self.store.record("evt-failed", body), "duplicate")
 
     def test_expired_lease_is_recovered_after_crash(self):
         self.store.record("evt-crash", b'{"id":"evt-crash"}')
@@ -76,11 +100,11 @@ class ProcessingQueueTests(unittest.TestCase):
         with sqlite3.connect(self.database_path) as connection:
             row = connection.execute(
                 """
-                SELECT state, attempt_count, lease_until, last_error
+                SELECT state, attempt_count, lease_until, last_error, body
                 FROM processing_jobs WHERE event_id = 'evt-fenced'
                 """
             ).fetchone()
-        self.assertEqual(row, ("succeeded", 2, None, None))
+        self.assertEqual(row, ("succeeded", 2, None, None, b""))
 
     def test_concurrent_claim_has_one_winner(self):
         self.store.record("evt-race", b'{"id":"evt-race"}')

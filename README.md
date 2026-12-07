@@ -20,6 +20,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Conflict detection | Same event ID, different signed body | Receiver returns `409 Conflict` |
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
+| Payload minimization | Terminal jobs replace their raw body with an empty BLOB | Retried work keeps the bytes it needs while completed work no longer exposes them through normal queries |
 | Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
 | Runtime isolation | Non-root container, read-only root filesystem, dropped capabilities, and writable data volume | The service runs with a narrower container boundary while SQLite retains durable storage |
 | Container vulnerability gate | Pinned Trivy scan of the tested image | HIGH and CRITICAL findings are preserved; fixable CRITICAL findings block the pull request |
@@ -199,6 +200,12 @@ generation that obtained the lease. If an expired claim finishes after another
 worker has recovered the job, its state transition is rejected. The outbound
 delivery store applies the same rule and records an attempt only after ownership
 has been verified inside the transaction.
+
+Queued and retryable jobs retain their raw body because the worker still needs
+it. A successful or terminally failed transition replaces that body with an
+empty BLOB while preserving the receipt digest used for replay detection. This
+is logical data minimization, not forensic erasure: previous bytes may remain in
+SQLite pages, the write-ahead log, filesystem snapshots, or backups.
 
 These mechanics provide durable at-least-once infrastructure; they do not claim
 exactly-once business effects. A handler can still produce an external side
