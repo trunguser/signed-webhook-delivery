@@ -194,6 +194,42 @@ class EventStore:
             )
         return cursor.rowcount == 1
 
+    def purge_terminal(self, *, before: int, limit: int = 100) -> int:
+        """Delete bounded terminal receipts older than a Unix-second cutoff."""
+        if isinstance(before, bool) or not isinstance(before, int) or before < 0:
+            raise ValueError("before must be non-negative integer Unix seconds")
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or limit < 1
+            or limit > 1000
+        ):
+            raise ValueError("limit must be an integer from 1 to 1000")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT processing_jobs.event_id
+                FROM processing_jobs
+                JOIN received_events USING (event_id)
+                WHERE processing_jobs.state IN ('succeeded', 'failed')
+                    AND received_events.received_at < datetime(?, 'unixepoch')
+                ORDER BY received_events.received_at, processing_jobs.event_id
+                LIMIT ?
+                """,
+                (before, limit),
+            ).fetchall()
+            event_ids = [row[0] for row in rows]
+            connection.executemany(
+                "DELETE FROM processing_jobs WHERE event_id = ?",
+                ((event_id,) for event_id in event_ids),
+            )
+            connection.executemany(
+                "DELETE FROM received_events WHERE event_id = ?",
+                ((event_id,) for event_id in event_ids),
+            )
+        return len(event_ids)
+
     def check_ready(self) -> None:
         """Raise ``sqlite3.Error`` unless the receipt database is usable."""
         with self._connect() as connection:

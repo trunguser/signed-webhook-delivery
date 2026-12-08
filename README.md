@@ -21,6 +21,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Durable receipt | SQLite transaction | `200 accepted` and `200 duplicate` are sent only after the receipt transaction commits |
 | Durable queue | Receipt and job share one transaction | New deliveries are not acknowledged without a recoverable queued job |
 | Payload minimization | Terminal jobs replace their raw body with an empty BLOB | Retried work keeps the bytes it needs while completed work no longer exposes them through normal queries |
+| Bounded retention cleanup | Terminal receipts are purged in an explicit cutoff-and-limit transaction | Active and retryable work is preserved while operators control replay-retention duration and write-lock size |
 | Relational integrity | SQLite foreign-key enforcement on every connection | A processing job cannot exist without its durable receipt |
 | Runtime isolation | Non-root container, read-only root filesystem, dropped capabilities, and writable data volume | The service runs with a narrower container boundary while SQLite retains durable storage |
 | Container vulnerability gate | Pinned Trivy scan of the tested image | HIGH and CRITICAL findings are preserved; fixable CRITICAL findings block the pull request |
@@ -207,6 +208,14 @@ empty BLOB while preserving the receipt digest used for replay detection. This
 is logical data minimization, not forensic erasure: previous bytes may remain in
 SQLite pages, the write-ahead log, filesystem snapshots, or backups.
 
+`EventStore.purge_terminal(before=..., limit=...)` removes only successful or
+terminally failed jobs whose receipt predates the supplied Unix-second cutoff.
+The bounded transaction does not delete queued or processing work. Purging also
+removes the replay receipt, so the same event ID can be accepted as new later.
+The cutoff must not include a receipt whose signed request could still pass
+timestamp validation. Operators must choose it under an explicit retention
+policy.
+
 These mechanics provide durable at-least-once infrastructure; they do not claim
 exactly-once business effects. A handler can still produce an external side
 effect before losing its lease, so downstream operations need their own
@@ -353,7 +362,7 @@ The receiver rejects modified bodies without a valid signature and acknowledges 
 
 It does **not** yet provide:
 
-- database cleanup and retention policy;
+- automatic retention scheduling and physical secure deletion;
 - automatic database migrations or downgrade support;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
