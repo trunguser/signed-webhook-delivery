@@ -263,6 +263,7 @@ class WebhookSenderTests(unittest.TestCase):
 
         class Context:
             verify_mode = ssl.CERT_REQUIRED
+            check_hostname = True
             post_handshake_auth = None
 
             def wrap_socket(self, sock, *, server_hostname):
