@@ -124,6 +124,48 @@ class RetentionPolicyTests(unittest.TestCase):
             {"cutoff": 400, "deleted": 0, "limit": 5},
         )
 
+    def test_cli_redacts_storage_failure_and_preserves_receipt(self):
+        self.terminal_event("sensitive-event-id", 100)
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                """
+                CREATE TRIGGER reject_receipt_delete
+                BEFORE DELETE ON received_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'sensitive-storage-detail');
+                END
+                """
+            )
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            with self.assertRaises(SystemExit):
+                main(
+                    [
+                        "--database",
+                        self.database_path,
+                        "--retention-seconds",
+                        "600",
+                        "--timestamp-tolerance",
+                        "300",
+                    ],
+                    clock=lambda: 1000,
+                )
+        message = error.getvalue()
+        self.assertIn("retention cleanup failed", message)
+        self.assertNotIn("sensitive-storage-detail", message)
+        self.assertNotIn("sensitive-event-id", message)
+        self.assertNotIn(self.database_path, message)
+        with sqlite3.connect(self.database_path) as connection:
+            receipt = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                ("sensitive-event-id",),
+            ).fetchone()
+            job = connection.execute(
+                "SELECT state FROM processing_jobs WHERE event_id = ?",
+                ("sensitive-event-id",),
+            ).fetchone()
+        self.assertEqual((receipt, job), (("sensitive-event-id",), ("succeeded",)))
+
 
 if __name__ == "__main__":
     unittest.main()

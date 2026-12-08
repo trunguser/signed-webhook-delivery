@@ -104,6 +104,26 @@ class EventRetentionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.store.purge_terminal(before=100, limit=limit)
 
+    def test_receipt_delete_failure_rolls_back_job_delete(self):
+        body = b'{"id":"rollback"}'
+        self.store.record("rollback", body)
+        self.set_received_at("rollback", 100)
+        self.assertTrue(self.store.complete(self.store.claim_next(now=1000)))
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                """
+                CREATE TRIGGER reject_receipt_delete
+                BEFORE DELETE ON received_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'receipt-delete-internal-detail');
+                END
+                """
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.purge_terminal(before=200)
+        self.assertEqual(self.state("rollback"), (("rollback",), ("succeeded",)))
+        self.assertEqual(self.store.record("rollback", body), "duplicate")
+
 
 if __name__ == "__main__":
     unittest.main()
