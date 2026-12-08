@@ -1,5 +1,6 @@
 import sqlite3
 import socket
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
@@ -261,6 +262,9 @@ class WebhookSenderTests(unittest.TestCase):
         calls = []
 
         class Context:
+            verify_mode = ssl.CERT_REQUIRED
+            post_handshake_auth = None
+
             def wrap_socket(self, sock, *, server_hostname):
                 calls.append((sock, server_hostname))
                 return tls_socket
