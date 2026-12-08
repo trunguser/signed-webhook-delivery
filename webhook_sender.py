@@ -216,6 +216,51 @@ class DestinationPolicy:
         return parsed
 
 
+class PinnedConnectionMixin:
+    def __init__(self, host, port, addresses, *,
+                 connector=socket.create_connection, **kwargs):
+        self.pinned_addresses = tuple(addresses)
+        self.connector = connector
+        super().__init__(host, port, **kwargs)
+
+    def _connect_pinned(self):
+        last_error = None
+        for address in self.pinned_addresses:
+            try:
+                self.sock = self.connector(
+                    (address, self.port),
+                    self.timeout,
+                    self.source_address,
+                )
+                return
+            except OSError as error:
+                last_error = error
+        if last_error is None:
+            raise OSError("no validated delivery addresses")
+        raise last_error
+
+
+class PinnedHTTPConnection(PinnedConnectionMixin, http.client.HTTPConnection):
+    def connect(self):
+        self._connect_pinned()
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class PinnedHTTPSConnection(PinnedConnectionMixin, http.client.HTTPSConnection):
+    def connect(self):
+        self._connect_pinned()
+        if self._tunnel_host:
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(
+            self.sock,
+            server_hostname=server_hostname,
+        )
+
+
 class HttpTransport:
     def __init__(self, allowed_origins=(), *, allow_http=False,
                  allow_non_global_addresses=False,
@@ -237,27 +282,35 @@ class HttpTransport:
             )
         except OSError as error:
             raise ValueError("delivery destination resolution failed") from error
-        addresses = set()
+        addresses = []
         for record in records:
             try:
-                addresses.add(ipaddress.ip_address(record[4][0]))
+                address = ipaddress.ip_address(record[4][0])
             except (IndexError, TypeError, ValueError) as error:
                 raise ValueError("delivery destination resolution was invalid") from error
+            if address not in addresses:
+                addresses.append(address)
         if not addresses:
             raise ValueError("delivery destination resolved to no addresses")
         if not self.allow_non_global_addresses and any(
             not address.is_global for address in addresses
         ):
             raise ValueError("delivery destination resolved to a non-global address")
-        return parsed, tuple(sorted(str(address) for address in addresses))
+        return parsed, tuple(str(address) for address in addresses)
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
-        parsed, _ = self.resolve(url)
+        parsed, addresses = self.resolve(url)
         connection_class = (
-            http.client.HTTPSConnection if parsed.scheme == "https"
-            else http.client.HTTPConnection
+            PinnedHTTPSConnection if parsed.scheme == "https"
+            else PinnedHTTPConnection
         )
-        connection = connection_class(parsed.hostname, parsed.port, timeout=timeout)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        connection = connection_class(
+            parsed.hostname,
+            port,
+            addresses,
+            timeout=timeout,
+        )
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query

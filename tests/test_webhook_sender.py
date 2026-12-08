@@ -3,8 +3,16 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from webhook_sender import DestinationPolicy, DeliveryStore, DeliveryWorker, HttpTransport
+from webhook_sender import (
+    DestinationPolicy,
+    DeliveryStore,
+    DeliveryWorker,
+    HttpTransport,
+    PinnedHTTPConnection,
+    PinnedHTTPSConnection,
+)
 from webhook_worker import RetryPolicy, RunResult
 
 
@@ -219,6 +227,101 @@ class WebhookSenderTests(unittest.TestCase):
         parsed, addresses = transport.resolve("http://127.0.0.1:8080/webhook")
         self.assertEqual(parsed.hostname, "127.0.0.1")
         self.assertEqual(addresses, ("127.0.0.1",))
+
+    def test_pinned_connection_falls_back_without_resolving_hostname(self):
+        calls = []
+        connected_socket = object()
+
+        def connector(address, timeout, source_address):
+            calls.append((address, timeout, source_address))
+            if address[0] == "93.184.216.34":
+                raise TimeoutError("first address unavailable")
+            return connected_socket
+
+        connection = PinnedHTTPConnection(
+            "example.test",
+            443,
+            ("93.184.216.34", "93.184.216.35"),
+            timeout=2,
+            connector=connector,
+        )
+        connection.connect()
+        self.assertIs(connection.sock, connected_socket)
+        self.assertEqual(
+            calls,
+            [
+                (("93.184.216.34", 443), 2, None),
+                (("93.184.216.35", 443), 2, None),
+            ],
+        )
+
+    def test_pinned_https_preserves_original_tls_identity(self):
+        raw_socket = object()
+        tls_socket = object()
+        calls = []
+
+        class Context:
+            def wrap_socket(self, sock, *, server_hostname):
+                calls.append((sock, server_hostname))
+                return tls_socket
+
+        connection = PinnedHTTPSConnection(
+            "hooks.example.test",
+            443,
+            ("93.184.216.34",),
+            timeout=2,
+            connector=lambda address, timeout, source: raw_socket,
+            context=Context(),
+        )
+        connection.connect()
+        self.assertIs(connection.sock, tls_socket)
+        self.assertEqual(calls, [(raw_socket, "hooks.example.test")])
+
+    def test_transport_connects_to_the_validated_address_set(self):
+        instances = []
+
+        class Response:
+            status = 204
+
+            def read(self, limit):
+                return b""
+
+        class Connection:
+            def __init__(self, host, port, addresses, *, timeout):
+                self.arguments = host, port, addresses, timeout
+                instances.append(self)
+
+            def request(self, method, path, *, body, headers):
+                self.request_arguments = method, path, body, headers
+
+            def getresponse(self):
+                return Response()
+
+            def close(self):
+                pass
+
+        def resolver(host, port, *, type):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            ]
+
+        transport = HttpTransport({"https://example.test"}, resolver=resolver)
+        with patch("webhook_sender.PinnedHTTPSConnection", Connection):
+            status = transport.post(
+                "https://example.test/events?source=queue",
+                b"{}",
+                {"Content-Type": "application/json"},
+                3,
+            )
+        self.assertEqual(status, 204)
+        self.assertEqual(
+            instances[0].arguments,
+            ("example.test", 443, ("93.184.216.34",), 3),
+        )
+        self.assertEqual(
+            instances[0].request_arguments[:3],
+            ("POST", "/events?source=queue", b"{}"),
+        )
 
     def test_recovered_delivery_fences_a_stale_result(self):
         self.enqueue()
