@@ -245,6 +245,7 @@ class WebhookSenderTests(unittest.TestCase):
             ("93.184.216.34", "93.184.216.35"),
             timeout=2,
             connector=connector,
+            monotonic_clock=lambda: 100,
         )
         connection.connect()
         self.assertIs(connection.sock, connected_socket)
@@ -281,6 +282,32 @@ class WebhookSenderTests(unittest.TestCase):
         connection.connect()
         self.assertIs(connection.sock, tls_socket)
         self.assertEqual(calls, [(raw_socket, "hooks.example.test")])
+
+    def test_pinned_failover_shares_one_connection_timeout_budget(self):
+        calls = []
+        clock_values = iter((100, 100, 103, 105))
+
+        def connector(address, timeout, source_address):
+            calls.append((address, timeout))
+            raise TimeoutError("address unavailable")
+
+        connection = PinnedHTTPConnection(
+            "example.test",
+            443,
+            ("93.184.216.34", "93.184.216.35", "93.184.216.36"),
+            timeout=5,
+            connector=connector,
+            monotonic_clock=lambda: next(clock_values),
+        )
+        with self.assertRaisesRegex(TimeoutError, "budget exhausted"):
+            connection.connect()
+        self.assertEqual(
+            calls,
+            [
+                (("93.184.216.34", 443), 5),
+                (("93.184.216.35", 443), 2),
+            ],
+        )
 
     def test_transport_connects_to_the_validated_address_set(self):
         instances = []

@@ -218,18 +218,28 @@ class DestinationPolicy:
 
 class PinnedConnectionMixin:
     def __init__(self, host, port, addresses, *,
-                 connector=socket.create_connection, **kwargs):
+                 connector=socket.create_connection,
+                 monotonic_clock=time.monotonic, **kwargs):
         self.pinned_addresses = tuple(addresses)
         self.connector = connector
+        self.monotonic_clock = monotonic_clock
         super().__init__(host, port, **kwargs)
 
     def _connect_pinned(self):
         last_error = None
+        deadline = None
+        if self.timeout not in (None, socket._GLOBAL_DEFAULT_TIMEOUT):
+            deadline = self.monotonic_clock() + self.timeout
         for address in self.pinned_addresses:
+            attempt_timeout = self.timeout
+            if deadline is not None:
+                attempt_timeout = deadline - self.monotonic_clock()
+                if attempt_timeout <= 0:
+                    raise TimeoutError("delivery connection timeout budget exhausted")
             try:
                 self.sock = self.connector(
                     (address, self.port),
-                    self.timeout,
+                    attempt_timeout,
                     self.source_address,
                 )
                 return
