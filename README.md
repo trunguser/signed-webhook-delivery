@@ -235,6 +235,12 @@ database. Its JSON result contains only the cutoff, batch limit, and deleted-row
 count; it does not expose event IDs or the database path. Scheduling and backup
 retention remain operator responsibilities.
 
+Job and receipt deletion share one transaction. A fault-injection test aborts
+the receipt deletion after the job deletion has executed and verifies that both
+rows remain, replay detection still returns `duplicate`, and the CLI exposes
+only `retention cleanup failed` rather than SQLite details, event IDs, or the
+database path.
+
 The container workflow invokes the CLI against the same writable volume used by
 the restricted receiver. It verifies that a 599-second policy is rejected for a
 300-second timestamp tolerance, the 600-second boundary is accepted, and the
