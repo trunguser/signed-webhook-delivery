@@ -1,0 +1,109 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from event_store import EventStore
+
+
+class EventRetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.database_path = str(Path(self.temp_directory.name) / "events.sqlite3")
+        self.store = EventStore(self.database_path)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def set_received_at(self, event_id, timestamp):
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                """
+                UPDATE received_events
+                SET received_at = datetime(?, 'unixepoch')
+                WHERE event_id = ?
+                """,
+                (timestamp, event_id),
+            )
+
+    def state(self, event_id):
+        with sqlite3.connect(self.database_path) as connection:
+            receipt = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+            job = connection.execute(
+                "SELECT state FROM processing_jobs WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+        return receipt, job
+
+    def test_purges_only_old_terminal_events(self):
+        self.store.record("failed", b'{"id":"failed"}')
+        self.set_received_at("failed", 100)
+        failed = self.store.claim_next(now=1000)
+        self.assertTrue(self.store.fail(failed, "terminal"))
+
+        self.store.record("processing", b'{"id":"processing"}')
+        self.set_received_at("processing", 100)
+        processing = self.store.claim_next(now=1000)
+        self.assertEqual(processing.event_id, "processing")
+
+        self.store.record("retry", b'{"id":"retry"}')
+        self.set_received_at("retry", 100)
+        retry = self.store.claim_next(now=1000)
+        self.assertTrue(self.store.fail(retry, "temporary", retry_at=2000))
+
+        self.store.record("succeeded", b'{"id":"succeeded"}')
+        self.set_received_at("succeeded", 100)
+        succeeded = self.store.claim_next(now=1000)
+        self.assertTrue(self.store.complete(succeeded))
+
+        self.store.record("recent", b'{"id":"recent"}')
+        self.set_received_at("recent", 300)
+        recent = self.store.claim_next(now=1000)
+        self.assertTrue(self.store.complete(recent))
+
+        self.store.record("queued", b'{"id":"queued"}')
+        self.set_received_at("queued", 100)
+
+        self.assertEqual(self.store.purge_terminal(before=200), 2)
+        self.assertEqual(self.state("failed"), (None, None))
+        self.assertEqual(self.state("succeeded"), (None, None))
+        self.assertEqual(self.state("queued")[1], ("queued",))
+        self.assertEqual(self.state("processing")[1], ("processing",))
+        self.assertEqual(self.state("retry")[1], ("queued",))
+        self.assertEqual(self.state("recent")[1], ("succeeded",))
+
+    def test_limit_bounds_each_cleanup_transaction(self):
+        for event_id in ("evt-1", "evt-2"):
+            body = ('{"id":"' + event_id + '"}').encode()
+            self.store.record(event_id, body)
+            self.set_received_at(event_id, 100)
+            self.assertTrue(self.store.complete(self.store.claim_next(now=1000)))
+
+        self.assertEqual(self.store.purge_terminal(before=200, limit=1), 1)
+        self.assertEqual(self.store.purge_terminal(before=200, limit=1), 1)
+        self.assertEqual(self.store.purge_terminal(before=200, limit=1), 0)
+
+    def test_purged_event_id_can_be_recorded_again(self):
+        body = b'{"id":"evt-reused"}'
+        self.store.record("evt-reused", body)
+        self.set_received_at("evt-reused", 100)
+        self.assertTrue(self.store.complete(self.store.claim_next(now=1000)))
+        self.assertEqual(self.store.purge_terminal(before=200), 1)
+        self.assertEqual(self.store.record("evt-reused", body), "new")
+
+    def test_rejects_invalid_cleanup_bounds(self):
+        for before in (-1, True, 1.5, "100"):
+            with self.subTest(before=before):
+                with self.assertRaises(ValueError):
+                    self.store.purge_terminal(before=before)
+        for limit in (0, 1001, True, 1.5, "10"):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ValueError):
+                    self.store.purge_terminal(before=100, limit=limit)
+
+
+if __name__ == "__main__":
+    unittest.main()
