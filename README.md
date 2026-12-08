@@ -235,6 +235,11 @@ database. Its JSON result contains only the cutoff, batch limit, and deleted-row
 count; it does not expose event IDs or the database path. Scheduling and backup
 retention remain operator responsibilities.
 
+The container workflow invokes the CLI against the same writable volume used by
+the restricted receiver. It verifies that a 599-second policy is rejected for a
+300-second timestamp tolerance, the 600-second boundary is accepted, and the
+queued smoke-test receipt remains present after cleanup.
+
 These mechanics provide durable at-least-once infrastructure; they do not claim
 exactly-once business effects. A handler can still produce an external side
 effect before losing its lease, so downstream operations need their own

@@ -7,8 +7,10 @@ on:
       - ".dockerignore"
       - ".github/workflows/container.yml"
       - "tests/container_smoke.py"
+      - "tests/container_retention_smoke.py"
       - "webhook_receiver.py"
       - "event_store.py"
+      - "retention_policy.py"
       - "sqlite_schema.py"
       - "webhook_signature.py"
   push:
@@ -18,8 +20,10 @@ on:
       - ".dockerignore"
       - ".github/workflows/container.yml"
       - "tests/container_smoke.py"
+      - "tests/container_retention_smoke.py"
       - "webhook_receiver.py"
       - "event_store.py"
+      - "retention_policy.py"
       - "sqlite_schema.py"
       - "webhook_signature.py"
 
@@ -116,6 +120,8 @@ jobs:
         env:
           WEBHOOK_SMOKE_SECRET: ci-only-secret
         run: python3 tests/container_smoke.py
+      - name: Exercise retention policy
+        run: python3 tests/container_retention_smoke.py
       - name: Show container state
         if: always()
         run: |
