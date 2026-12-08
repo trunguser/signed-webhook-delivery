@@ -10,7 +10,7 @@ RUN groupadd --gid ${APP_GID} app && useradd --uid ${APP_UID} --gid ${APP_GID} -
 
 WORKDIR /app
 
-COPY --chown=${APP_UID}:${APP_GID} webhook_receiver.py event_store.py sqlite_schema.py webhook_signature.py ./
+COPY --chown=${APP_UID}:${APP_GID} webhook_receiver.py event_store.py retention_policy.py sqlite_schema.py webhook_signature.py ./
 
 RUN mkdir /data && chown ${APP_UID}:${APP_GID} /data
 
