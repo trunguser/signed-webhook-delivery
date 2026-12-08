@@ -286,12 +286,16 @@ reserved, multicast, or otherwise non-global. Resolver failure and empty or
 malformed answers also fail closed. Non-global addresses require a separate,
 explicit transport opt-in for controlled local development.
 
-This resolution gate reduces accidental and allowlist-assisted SSRF exposure,
-but it is not complete DNS-rebinding protection. The HTTP client resolves the
-hostname again when connecting, leaving a check-to-use interval. Production
-deployments still require network-layer egress policy; eliminating that interval
-would require connecting to a validated address while preserving the original
-TLS identity and HTTP Host semantics.
+The connection is opened against the validated numeric address rather than
+resolving the hostname a second time. If the first approved address is
+unavailable, the transport tries the remaining approved addresses in resolver
+order. For HTTPS, certificate verification and SNI retain the original hostname;
+HTTP Host semantics are also based on that hostname.
+
+This closes the resolver-to-connect check-to-use interval inside this process,
+but it does not replace network-layer egress policy. A compromised resolver can
+still return an attacker-controlled global address, and IP classification alone
+cannot establish that the destination is trusted.
 
 A timeout does not prove that the receiver rejected the request. Retries retain
 the same idempotency key so a compliant receiver can safely recognize an
@@ -365,6 +369,8 @@ attempt-budget exhaustion, stale-lease fencing, attempt-history rollback,
 default-deny destination policy, exact-origin matching, port substitution, and
 explicit local HTTP opt-in. Resolution tests cover global IPv4 and IPv6 answers,
 mixed-answer rejection, resolver failure, and explicit non-global opt-in.
+Connection tests prove numeric-address pinning, ordered failover, preservation
+of the original TLS identity, and transport use of the validated address set.
 
 ### Independent cryptographic vector
 
