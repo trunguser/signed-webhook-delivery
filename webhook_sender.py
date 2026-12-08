@@ -1,6 +1,8 @@
 """Durable outbound delivery with signed requests and bounded retries."""
 
 import http.client
+import ipaddress
+import socket
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -215,13 +217,42 @@ class DestinationPolicy:
 
 
 class HttpTransport:
-    def __init__(self, allowed_origins=(), *, allow_http=False):
+    def __init__(self, allowed_origins=(), *, allow_http=False,
+                 allow_non_global_addresses=False,
+                 resolver=socket.getaddrinfo):
         self.policy = DestinationPolicy(
             allowed_origins, allow_http=allow_http
         )
+        self.allow_non_global_addresses = allow_non_global_addresses
+        self.resolver = resolver
+
+    def resolve(self, url: str):
+        parsed = self.policy.validate(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            records = self.resolver(
+                parsed.hostname,
+                port,
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as error:
+            raise ValueError("delivery destination resolution failed") from error
+        addresses = set()
+        for record in records:
+            try:
+                addresses.add(ipaddress.ip_address(record[4][0]))
+            except (IndexError, TypeError, ValueError) as error:
+                raise ValueError("delivery destination resolution was invalid") from error
+        if not addresses:
+            raise ValueError("delivery destination resolved to no addresses")
+        if not self.allow_non_global_addresses and any(
+            not address.is_global for address in addresses
+        ):
+            raise ValueError("delivery destination resolved to a non-global address")
+        return parsed, tuple(sorted(str(address) for address in addresses))
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
-        parsed = self.policy.validate(url)
+        parsed, _ = self.resolve(url)
         connection_class = (
             http.client.HTTPSConnection if parsed.scheme == "https"
             else http.client.HTTPConnection
