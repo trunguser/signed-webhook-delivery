@@ -216,6 +216,25 @@ The cutoff must not include a receipt whose signed request could still pass
 timestamp validation. Operators must choose it under an explicit retention
 policy.
 
+The maintenance CLI derives that cutoff from a retention duration and refuses a
+duration shorter than twice the receiver's timestamp tolerance. A request may
+arrive with a timestamp up to one tolerance window in the future and remain
+valid for another tolerance window. For a receiver using the default 300-second
+tolerance, the minimum safe receipt duration is therefore 600 seconds.
+
+```bash
+python3 retention_policy.py \
+  --database webhook-events.sqlite3 \
+  --retention-seconds 604800 \
+  --timestamp-tolerance 300 \
+  --limit 100
+```
+
+The command refuses a missing database path instead of creating a new empty
+database. Its JSON result contains only the cutoff, batch limit, and deleted-row
+count; it does not expose event IDs or the database path. Scheduling and backup
+retention remain operator responsibilities.
+
 These mechanics provide durable at-least-once infrastructure; they do not claim
 exactly-once business effects. A handler can still produce an external side
 effect before losing its lease, so downstream operations need their own
@@ -342,6 +361,7 @@ Eight identical, valid deliveries are released simultaneously. SQLite's primary-
 ```text
 signed-webhook-delivery/
 ├── event_store.py                  SQLite-backed atomic deduplication
+├── retention_policy.py             Guarded terminal-receipt cleanup CLI
 ├── sqlite_schema.py                Component schema compatibility gate
 ├── webhook_receiver.py             Local HTTP receiver and request policy
 ├── webhook_signature.py            HMAC signing and verification primitives
