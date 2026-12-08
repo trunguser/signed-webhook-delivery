@@ -371,6 +371,10 @@ explicit local HTTP opt-in. Resolution tests cover global IPv4 and IPv6 answers,
 mixed-answer rejection, resolver failure, and explicit non-global opt-in.
 Connection tests prove numeric-address pinning, ordered failover, preservation
 of the original TLS identity, and transport use of the validated address set.
+Failover shares one monotonic connection-time budget: later addresses receive
+only the remaining time, and no additional address is attempted after that
+budget is exhausted. This budget covers TCP connection attempts, not DNS
+resolution, TLS negotiation, or the complete response lifecycle.
 
 ### Independent cryptographic vector
 
