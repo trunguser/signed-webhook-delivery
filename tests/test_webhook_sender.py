@@ -1,4 +1,5 @@
 import sqlite3
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +148,77 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(parsed.hostname, "127.0.0.1")
         with self.assertRaises(ValueError):
             DestinationPolicy({"http://127.0.0.1:8080"})
+
+    def test_transport_accepts_only_global_resolution_by_default(self):
+        def resolver(host, port, *, type):
+            self.assertEqual(
+                (host, port, type),
+                ("example.test", 443, socket.SOCK_STREAM),
+            )
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                (
+                    socket.AF_INET6,
+                    socket.SOCK_STREAM,
+                    6,
+                    "",
+                    ("2606:2800:220:1:248:1893:25c8:1946", port, 0, 0),
+                ),
+            ]
+
+        transport = HttpTransport({"https://example.test"}, resolver=resolver)
+        parsed, addresses = transport.resolve("https://example.test/webhook")
+        self.assertEqual(parsed.hostname, "example.test")
+        self.assertEqual(set(addresses), {
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        })
+
+    def test_transport_rejects_mixed_global_and_non_global_resolution(self):
+        def resolver(host, port, *, type):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+
+        transport = HttpTransport({"https://example.test"}, resolver=resolver)
+        with self.assertRaisesRegex(ValueError, "non-global"):
+            transport.resolve("https://example.test/webhook")
+
+    def test_transport_resolution_fails_closed(self):
+        def resolver(host, port, *, type):
+            raise socket.gaierror("resolver unavailable")
+
+        transport = HttpTransport({"https://example.test"}, resolver=resolver)
+        with self.assertRaisesRegex(ValueError, "resolution failed"):
+            transport.resolve("https://example.test/webhook")
+
+    def test_transport_rejects_empty_and_malformed_resolution(self):
+        answers = ([], [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ())])
+        for answer in answers:
+            with self.subTest(answer=answer):
+                transport = HttpTransport(
+                    {"https://example.test"},
+                    resolver=lambda host, port, *, type: answer,
+                )
+                with self.assertRaisesRegex(ValueError, "no addresses|invalid"):
+                    transport.resolve("https://example.test/webhook")
+
+    def test_non_global_resolution_requires_explicit_transport_opt_in(self):
+        def resolver(host, port, *, type):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+
+        transport = HttpTransport(
+            {"http://127.0.0.1:8080"},
+            allow_http=True,
+            allow_non_global_addresses=True,
+            resolver=resolver,
+        )
+        parsed, addresses = transport.resolve("http://127.0.0.1:8080/webhook")
+        self.assertEqual(parsed.hostname, "127.0.0.1")
+        self.assertEqual(addresses, ("127.0.0.1",))
 
     def test_recovered_delivery_fences_a_stale_result(self):
         self.enqueue()

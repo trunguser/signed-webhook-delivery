@@ -280,8 +280,18 @@ uses a bounded timeout, and reads only a bounded response prefix.
 allowed origins, and every delivery must match the approved scheme, host, and
 effective port exactly. Paths and queries may vary within an approved origin.
 HTTP requires a separate local-development opt-in as well as an allowlisted
-origin. This boundary limits where the delivery worker is authorized to send;
-it does not claim to detect DNS rebinding or replace egress firewall policy.
+origin. Before opening a connection, the transport resolves the approved host
+and rejects the entire result if any address is loopback, private, link-local,
+reserved, multicast, or otherwise non-global. Resolver failure and empty or
+malformed answers also fail closed. Non-global addresses require a separate,
+explicit transport opt-in for controlled local development.
+
+This resolution gate reduces accidental and allowlist-assisted SSRF exposure,
+but it is not complete DNS-rebinding protection. The HTTP client resolves the
+hostname again when connecting, leaving a check-to-use interval. Production
+deployments still require network-layer egress policy; eliminating that interval
+would require connecting to a validated address while preserving the original
+TLS identity and HTTP Host semantics.
 
 A timeout does not prove that the receiver rejected the request. Retries retain
 the same idempotency key so a compliant receiver can safely recognize an
@@ -353,7 +363,8 @@ Sender tests cover v1 headers, durable attempt history, duplicate/conflict
 semantics, retryable and permanent HTTP responses, timeouts, key retirement,
 attempt-budget exhaustion, stale-lease fencing, attempt-history rollback,
 default-deny destination policy, exact-origin matching, port substitution, and
-explicit local HTTP opt-in.
+explicit local HTTP opt-in. Resolution tests cover global IPv4 and IPv6 answers,
+mixed-answer rejection, resolver failure, and explicit non-global opt-in.
 
 ### Independent cryptographic vector
 
