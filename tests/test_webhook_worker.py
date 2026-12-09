@@ -107,6 +107,21 @@ class WebhookWorkerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     RetryPolicy(**values)
 
+    def test_retry_delay_rejects_invalid_runtime_inputs(self):
+        policy = RetryPolicy()
+        invalid_values = (
+            (1.5, 0.5),
+            (True, 0.5),
+            (1, False),
+            (1, "0.5"),
+        )
+        for attempt_count, random_value in invalid_values:
+            with self.subTest(
+                attempt_count=attempt_count, random_value=random_value
+            ):
+                with self.assertRaises(ValueError):
+                    policy.delay_seconds(attempt_count, random_value)
+
 
 if __name__ == "__main__":
     unittest.main()
