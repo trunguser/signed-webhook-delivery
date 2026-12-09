@@ -1,6 +1,7 @@
 """Durable outbound delivery with signed requests and bounded retries."""
 
 import http.client
+import io
 import ipaddress
 import socket
 import sqlite3
@@ -23,6 +24,54 @@ class DestinationPolicyError(ValueError):
 
 class DestinationResolutionError(OSError):
     pass
+
+
+class ExchangeDeadline:
+    def __init__(self, timeout, clock=time.monotonic):
+        self.clock = clock
+        self.deadline = None
+        if timeout not in (None, socket._GLOBAL_DEFAULT_TIMEOUT):
+            self.deadline = self.clock() + timeout
+
+    def remaining(self, fallback=None):
+        if self.deadline is None:
+            return fallback
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise TimeoutError("outbound HTTP exchange deadline exceeded")
+        return remaining
+
+
+class DeadlineSocketIO(io.RawIOBase):
+    def __init__(self, sock, deadline):
+        super().__init__()
+        self.sock = sock
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(self.deadline.remaining())
+        return self.sock.recv_into(buffer)
+
+
+class DeadlineSocket:
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+    def sendall(self, data, flags=0):
+        self.sock.settimeout(self.deadline.remaining())
+        return self.sock.sendall(data, flags)
+
+    def makefile(self, mode, *args, **kwargs):
+        if mode != "rb":
+            raise ValueError("deadline socket supports binary reads only")
+        return io.BufferedReader(DeadlineSocketIO(self.sock, self.deadline))
 
 
 @dataclass(frozen=True)
@@ -237,23 +286,20 @@ class DestinationPolicy:
 class PinnedConnectionMixin:
     def __init__(self, host, port, addresses, *,
                  connector=socket.create_connection,
-                 monotonic_clock=time.monotonic, **kwargs):
+                 monotonic_clock=time.monotonic, deadline=None, **kwargs):
         self.pinned_addresses = tuple(addresses)
         self.connector = connector
         self.monotonic_clock = monotonic_clock
         super().__init__(host, port, **kwargs)
+        self.exchange_deadline = deadline or ExchangeDeadline(
+            self.timeout,
+            self.monotonic_clock,
+        )
 
     def _connect_pinned(self):
         last_error = None
-        deadline = None
-        if self.timeout not in (None, socket._GLOBAL_DEFAULT_TIMEOUT):
-            deadline = self.monotonic_clock() + self.timeout
         for address in self.pinned_addresses:
-            attempt_timeout = self.timeout
-            if deadline is not None:
-                attempt_timeout = deadline - self.monotonic_clock()
-                if attempt_timeout <= 0:
-                    raise TimeoutError("delivery connection timeout budget exhausted")
+            attempt_timeout = self.exchange_deadline.remaining(self.timeout)
             try:
                 self.sock = self.connector(
                     (address, self.port),
@@ -271,6 +317,7 @@ class PinnedConnectionMixin:
 class PinnedHTTPConnection(PinnedConnectionMixin, http.client.HTTPConnection):
     def connect(self):
         self._connect_pinned()
+        self.sock = DeadlineSocket(self.sock, self.exchange_deadline)
         if self._tunnel_host:
             self._tunnel()
 
@@ -278,26 +325,32 @@ class PinnedHTTPConnection(PinnedConnectionMixin, http.client.HTTPConnection):
 class PinnedHTTPSConnection(PinnedConnectionMixin, http.client.HTTPSConnection):
     def connect(self):
         self._connect_pinned()
+        self.sock.settimeout(self.exchange_deadline.remaining(self.timeout))
         if self._tunnel_host:
+            self.sock = DeadlineSocket(self.sock, self.exchange_deadline)
             self._tunnel()
             server_hostname = self._tunnel_host
+            self.sock = self.sock.sock
         else:
             server_hostname = self.host
         self.sock = self._context.wrap_socket(
             self.sock,
             server_hostname=server_hostname,
         )
+        self.sock = DeadlineSocket(self.sock, self.exchange_deadline)
 
 
 class HttpTransport:
     def __init__(self, allowed_origins=(), *, allow_http=False,
                  allow_non_global_addresses=False,
-                 resolver=socket.getaddrinfo):
+                 resolver=socket.getaddrinfo,
+                 monotonic_clock=time.monotonic):
         self.policy = DestinationPolicy(
             allowed_origins, allow_http=allow_http
         )
         self.allow_non_global_addresses = allow_non_global_addresses
         self.resolver = resolver
+        self.monotonic_clock = monotonic_clock
 
     def resolve(self, url: str):
         parsed = self.policy.validate(url)
@@ -336,6 +389,7 @@ class HttpTransport:
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
         parsed, addresses = self.resolve(url)
+        deadline = ExchangeDeadline(timeout, self.monotonic_clock)
         connection_class = (
             PinnedHTTPSConnection if parsed.scheme == "https"
             else PinnedHTTPConnection
@@ -346,6 +400,7 @@ class HttpTransport:
             port,
             addresses,
             timeout=timeout,
+            deadline=deadline,
         )
         path = parsed.path or "/"
         if parsed.query:

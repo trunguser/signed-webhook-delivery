@@ -381,8 +381,11 @@ Connection tests prove numeric-address pinning, ordered failover, preservation
 of the original TLS identity, and transport use of the validated address set.
 Failover shares one monotonic connection-time budget: later addresses receive
 only the remaining time, and no additional address is attempted after that
-budget is exhausted. This budget covers TCP connection attempts, not DNS
-resolution, TLS negotiation, or the complete response lifecycle.
+budget is exhausted. The same deadline is carried through TLS setup, request
+writes, response headers, and the bounded response-body read. Every blocking
+read and write receives only the remaining time, so incremental progress cannot
+restart the timeout. Synchronous operating-system DNS resolution happens before
+this deadline and remains an external resolver boundary.
 
 ### Independent cryptographic vector
 
