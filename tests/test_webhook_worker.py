@@ -95,6 +95,18 @@ class WebhookWorkerTests(unittest.TestCase):
         self.assertEqual(policy.delay_seconds(2, 0.5), 10)
         self.assertEqual(policy.delay_seconds(20, 0.5), 20)
 
+    def test_retry_policy_rejects_non_integer_limits(self):
+        invalid_values = (
+            {"max_attempts": 1.5},
+            {"base_delay_seconds": 1.5},
+            {"max_delay_seconds": 1.5},
+            {"max_delay_seconds": True},
+        )
+        for values in invalid_values:
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError):
+                    RetryPolicy(**values)
+
 
 if __name__ == "__main__":
     unittest.main()
