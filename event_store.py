@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +34,7 @@ class EventStore:
             raise
 
     def _initialize(self):
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS received_events (
@@ -92,7 +93,7 @@ class EventStore:
     def record(self, event_id: str, body: bytes) -> str:
         """Return 'new', 'duplicate', or 'conflict' for an authenticated event."""
         digest = hashlib.sha256(body).hexdigest()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 "INSERT OR IGNORE INTO received_events (event_id, body_sha256) VALUES (?, ?)",
                 (event_id, digest),
@@ -119,7 +120,7 @@ class EventStore:
             or lease_seconds <= 0
         ):
             raise ValueError("lease_seconds must be a positive integer")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
@@ -150,7 +151,7 @@ class EventStore:
         """Mark the current claim successful; reject an obsolete claim."""
         if not isinstance(job, ProcessingJob):
             raise TypeError("job must be a ProcessingJob")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 UPDATE processing_jobs
@@ -173,7 +174,7 @@ class EventStore:
             raise ValueError("retry_at must be integer Unix seconds")
         state = "queued" if retry_at is not None else "failed"
         available_at = retry_at if retry_at is not None else 0
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 UPDATE processing_jobs
@@ -205,7 +206,7 @@ class EventStore:
             or limit > 1000
         ):
             raise ValueError("limit must be an integer from 1 to 1000")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
@@ -232,5 +233,5 @@ class EventStore:
 
     def check_ready(self) -> None:
         """Raise ``sqlite3.Error`` unless the receipt database is usable."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("SELECT 1 FROM received_events LIMIT 1").fetchone()
