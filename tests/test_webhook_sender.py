@@ -379,8 +379,14 @@ class WebhookSenderTests(unittest.TestCase):
         class Response:
             status = 204
 
+            def __init__(self):
+                self.closed = False
+
             def read(self, limit):
                 return b""
+
+            def close(self):
+                self.closed = True
 
         class Connection:
             def __init__(self, host, port, addresses, *, timeout, deadline):
@@ -392,7 +398,8 @@ class WebhookSenderTests(unittest.TestCase):
                 self.request_arguments = method, path, body, headers
 
             def getresponse(self):
-                return Response()
+                self.response = Response()
+                return self.response
 
             def close(self):
                 pass
@@ -419,6 +426,7 @@ class WebhookSenderTests(unittest.TestCase):
             instances[0].request_arguments[:3],
             ("POST", "/events?source=queue", b"{}"),
         )
+        self.assertTrue(instances[0].response.closed)
 
     def test_deadline_reader_stops_slow_incremental_progress(self):
         clock_values = iter((0, 0.04, 0.09, 0.11))
