@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from webhook_sender import (
     DestinationPolicy,
+    DestinationResolutionError,
     DeliveryStore,
     DeliveryWorker,
     HttpTransport,
@@ -199,8 +200,61 @@ class WebhookSenderTests(unittest.TestCase):
             raise socket.gaierror("resolver unavailable")
 
         transport = HttpTransport({"https://example.test"}, resolver=resolver)
-        with self.assertRaisesRegex(ValueError, "resolution failed"):
+        with self.assertRaisesRegex(DestinationResolutionError, "resolution failed"):
             transport.resolve("https://example.test/webhook")
+
+    def test_resolution_failure_is_recorded_and_retried(self):
+        def resolver(host, port, *, type):
+            raise socket.gaierror("private resolver details")
+
+        self.enqueue()
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            HttpTransport({"https://example.test"}, resolver=resolver),
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: 100,
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.row("delivery"),
+            ("queued", 1, 110, None, "DestinationResolutionError"),
+        )
+        self.assertEqual(
+            self.row("attempts"),
+            [(1, None, "DestinationResolutionError")],
+        )
+
+    def test_destination_policy_failure_is_terminal_without_retry(self):
+        self.enqueue()
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            HttpTransport(),
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: 100,
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.row("delivery"),
+            ("failed", 1, 0, None, "DestinationPolicyError"),
+        )
+        self.assertEqual(
+            self.row("attempts"),
+            [(1, None, "DestinationPolicyError")],
+        )
 
     def test_transport_rejects_empty_and_malformed_resolution(self):
         answers = ([], [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ())])
