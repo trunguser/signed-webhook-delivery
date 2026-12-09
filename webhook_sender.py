@@ -418,8 +418,11 @@ class HttpTransport:
         try:
             connection.request("POST", path, body=body, headers=headers)
             response = connection.getresponse()
-            response.read(4096)
-            return response.status
+            try:
+                response.read(4096)
+                return response.status
+            finally:
+                response.close()
         finally:
             connection.close()
 
