@@ -14,6 +14,14 @@ class TrackingConnection(sqlite3.Connection):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.was_closed = False
+        self.fail_statement = None
+
+    def execute(self, statement, parameters=()):
+        if self.fail_statement and statement.lstrip().upper().startswith(
+            self.fail_statement
+        ):
+            raise sqlite3.OperationalError("injected database failure")
+        return super().execute(statement, parameters)
 
     def close(self):
         self.was_closed = True
@@ -28,10 +36,11 @@ class DatabaseConnectionOwnershipTests(unittest.TestCase):
     def tearDown(self):
         self.temp_directory.cleanup()
 
-    def tracking_connect(self, connections):
+    def tracking_connect(self, connections, fail_statement=None):
         def connect(*args, **kwargs):
             kwargs["factory"] = TrackingConnection
             connection = self.original_connect(*args, **kwargs)
+            connection.fail_statement = fail_statement
             connections.append(connection)
             return connection
 
@@ -71,6 +80,35 @@ class DatabaseConnectionOwnershipTests(unittest.TestCase):
             store.finish_attempt(delivery, 101, status=204, succeeded=True)
 
         self.assert_all_closed(connections)
+
+    def test_stores_close_connections_when_transactions_raise(self):
+        event_path = str(Path(self.temp_directory.name) / "failure-events.sqlite3")
+        delivery_path = str(
+            Path(self.temp_directory.name) / "failure-deliveries.sqlite3"
+        )
+        event_store_instance = EventStore(event_path)
+        delivery_store_instance = DeliveryStore(delivery_path)
+        stores = (
+            (event_store, event_store_instance.check_ready),
+            (
+                webhook_sender,
+                lambda: delivery_store_instance.claim_next(100, 30),
+            ),
+        )
+        for module, operation in stores:
+            with self.subTest(module=module.__name__):
+                connections = []
+                with patch.object(
+                    module.sqlite3,
+                    "connect",
+                    side_effect=self.tracking_connect(connections, "SELECT"),
+                ):
+                    with self.assertRaisesRegex(
+                        sqlite3.OperationalError, "injected database failure"
+                    ):
+                        operation()
+
+                self.assert_all_closed(connections)
 
 
 if __name__ == "__main__":
