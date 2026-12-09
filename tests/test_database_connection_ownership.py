@@ -1,0 +1,115 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import event_store
+import webhook_sender
+from event_store import EventStore
+from webhook_sender import DeliveryStore
+
+
+class TrackingConnection(sqlite3.Connection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.was_closed = False
+        self.fail_statement = None
+
+    def execute(self, statement, parameters=()):
+        if self.fail_statement and statement.lstrip().upper().startswith(
+            self.fail_statement
+        ):
+            raise sqlite3.OperationalError("injected database failure")
+        return super().execute(statement, parameters)
+
+    def close(self):
+        self.was_closed = True
+        super().close()
+
+
+class DatabaseConnectionOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.original_connect = sqlite3.connect
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def tracking_connect(self, connections, fail_statement=None):
+        def connect(*args, **kwargs):
+            kwargs["factory"] = TrackingConnection
+            connection = self.original_connect(*args, **kwargs)
+            connection.fail_statement = fail_statement
+            connections.append(connection)
+            return connection
+
+        return connect
+
+    def assert_all_closed(self, connections):
+        self.assertTrue(connections)
+        self.assertTrue(all(connection.was_closed for connection in connections))
+
+    def test_event_store_closes_every_opened_connection(self):
+        connections = []
+        database_path = str(Path(self.temp_directory.name) / "events.sqlite3")
+        with patch.object(
+            event_store.sqlite3,
+            "connect",
+            side_effect=self.tracking_connect(connections),
+        ):
+            store = EventStore(database_path)
+            store.record("evt-1", b'{}')
+            job = store.claim_next(now=100)
+            store.complete(job)
+            store.check_ready()
+
+        self.assert_all_closed(connections)
+
+    def test_delivery_store_closes_every_opened_connection(self):
+        connections = []
+        database_path = str(Path(self.temp_directory.name) / "deliveries.sqlite3")
+        with patch.object(
+            webhook_sender.sqlite3,
+            "connect",
+            side_effect=self.tracking_connect(connections),
+        ):
+            store = DeliveryStore(database_path)
+            store.enqueue("evt-1", "https://example.test/hook", b'{}', "key-1")
+            delivery = store.claim_next(100, 30)
+            store.finish_attempt(delivery, 101, status=204, succeeded=True)
+
+        self.assert_all_closed(connections)
+
+    def test_stores_close_connections_when_transactions_raise(self):
+        event_path = str(Path(self.temp_directory.name) / "failure-events.sqlite3")
+        delivery_path = str(
+            Path(self.temp_directory.name) / "failure-deliveries.sqlite3"
+        )
+        event_store_instance = EventStore(event_path)
+        delivery_store_instance = DeliveryStore(delivery_path)
+        stores = (
+            (event_store, event_store_instance.check_ready),
+            (
+                webhook_sender,
+                lambda: delivery_store_instance.claim_next(100, 30),
+            ),
+        )
+        for module, operation in stores:
+            with self.subTest(module=module.__name__):
+                connections = []
+                with patch.object(
+                    module.sqlite3,
+                    "connect",
+                    side_effect=self.tracking_connect(connections, "SELECT"),
+                ):
+                    with self.assertRaisesRegex(
+                        sqlite3.OperationalError, "injected database failure"
+                    ):
+                        operation()
+
+                self.assert_all_closed(connections)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,7 @@ import ipaddress
 import socket
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -96,7 +97,7 @@ class Delivery:
 class DeliveryStore:
     def __init__(self, database_path: str):
         self.database_path = str(Path(database_path))
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS outbound_deliveries (
@@ -164,7 +165,7 @@ class DeliveryStore:
         return connection
 
     def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO outbound_deliveries
@@ -181,7 +182,7 @@ class DeliveryStore:
         return "duplicate" if row == (url, body, key_id) else "conflict"
 
     def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
@@ -216,7 +217,7 @@ class DeliveryStore:
             state, available_at = "queued", retry_at
         else:
             state, available_at = "failed", 0
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 UPDATE outbound_deliveries

@@ -29,6 +29,9 @@ class FaultingConnection:
     def __enter__(self):
         return self
 
+    def close(self):
+        self.connection.close()
+
     def __exit__(self, exc_type, exc_value, traceback):
         if exc_type is not None:
             self.connection.rollback()
