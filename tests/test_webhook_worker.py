@@ -122,6 +122,12 @@ class WebhookWorkerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     policy.delay_seconds(attempt_count, random_value)
 
+    def test_retry_policy_rejects_non_numeric_jitter_ratio(self):
+        for jitter_ratio in (True, "0.2", None):
+            with self.subTest(jitter_ratio=jitter_ratio):
+                with self.assertRaises(ValueError):
+                    RetryPolicy(jitter_ratio=jitter_ratio)
+
 
 if __name__ == "__main__":
     unittest.main()
