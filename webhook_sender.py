@@ -432,6 +432,12 @@ class DeliveryWorker:
     def __init__(self, store, keyring, transport, *, retry_policy=None,
                  timeout_seconds=10, lease_seconds=30, clock=time.time,
                  random_source=__import__("random").random):
+        if (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds < 1
+        ):
+            raise ValueError("lease_seconds must be a positive integer")
         self.store = store
         self.keyring = dict(keyring)
         self.transport = transport

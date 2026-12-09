@@ -82,6 +82,15 @@ class WebhookSenderTests(unittest.TestCase):
         )
         return worker, transport
 
+    def test_delivery_worker_rejects_fractional_lease_duration(self):
+        with self.assertRaises(ValueError):
+            DeliveryWorker(
+                self.store,
+                {"primary": self.secret},
+                FakeTransport([]),
+                lease_seconds=1.5,
+            )
+
     def test_success_signs_request_and_records_history(self):
         body = self.enqueue()
         worker, transport = self.worker([204])
