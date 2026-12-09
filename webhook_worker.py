@@ -21,10 +21,24 @@ class RetryPolicy:
     jitter_ratio: float = 0.2
 
     def __post_init__(self):
-        if isinstance(self.max_attempts, bool) or self.max_attempts < 1:
+        if (
+            isinstance(self.max_attempts, bool)
+            or not isinstance(self.max_attempts, int)
+            or self.max_attempts < 1
+        ):
             raise ValueError("max_attempts must be a positive integer")
-        if isinstance(self.base_delay_seconds, bool) or self.base_delay_seconds < 1:
+        if (
+            isinstance(self.base_delay_seconds, bool)
+            or not isinstance(self.base_delay_seconds, int)
+            or self.base_delay_seconds < 1
+        ):
             raise ValueError("base_delay_seconds must be a positive integer")
+        if (
+            isinstance(self.max_delay_seconds, bool)
+            or not isinstance(self.max_delay_seconds, int)
+            or self.max_delay_seconds < 1
+        ):
+            raise ValueError("max_delay_seconds must be a positive integer")
         if self.max_delay_seconds < self.base_delay_seconds:
             raise ValueError("max_delay_seconds must not be less than base delay")
         if not 0 <= self.jitter_ratio <= 1:
