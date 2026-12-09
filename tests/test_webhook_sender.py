@@ -1,16 +1,21 @@
+import http.server
 import sqlite3
 import socket
 import ssl
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from webhook_sender import (
+    DeadlineSocketIO,
     DestinationPolicy,
     DestinationResolutionError,
     DeliveryStore,
     DeliveryWorker,
+    ExchangeDeadline,
     HttpTransport,
     PinnedHTTPConnection,
     PinnedHTTPSConnection,
@@ -302,7 +307,7 @@ class WebhookSenderTests(unittest.TestCase):
             monotonic_clock=lambda: 100,
         )
         connection.connect()
-        self.assertIs(connection.sock, connected_socket)
+        self.assertIs(connection.sock.sock, connected_socket)
         self.assertEqual(
             calls,
             [
@@ -312,7 +317,11 @@ class WebhookSenderTests(unittest.TestCase):
         )
 
     def test_pinned_https_preserves_original_tls_identity(self):
-        raw_socket = object()
+        class RawSocket:
+            def settimeout(self, timeout):
+                self.timeout = timeout
+
+        raw_socket = RawSocket()
         tls_socket = object()
         calls = []
 
@@ -334,7 +343,7 @@ class WebhookSenderTests(unittest.TestCase):
             context=Context(),
         )
         connection.connect()
-        self.assertIs(connection.sock, tls_socket)
+        self.assertIs(connection.sock.sock, tls_socket)
         self.assertEqual(calls, [(raw_socket, "hooks.example.test")])
 
     def test_pinned_failover_shares_one_connection_timeout_budget(self):
@@ -353,7 +362,7 @@ class WebhookSenderTests(unittest.TestCase):
             connector=connector,
             monotonic_clock=lambda: next(clock_values),
         )
-        with self.assertRaisesRegex(TimeoutError, "budget exhausted"):
+        with self.assertRaisesRegex(TimeoutError, "deadline exceeded"):
             connection.connect()
         self.assertEqual(
             calls,
@@ -373,8 +382,9 @@ class WebhookSenderTests(unittest.TestCase):
                 return b""
 
         class Connection:
-            def __init__(self, host, port, addresses, *, timeout):
+            def __init__(self, host, port, addresses, *, timeout, deadline):
                 self.arguments = host, port, addresses, timeout
+                self.deadline = deadline
                 instances.append(self)
 
             def request(self, method, path, *, body, headers):
@@ -408,6 +418,90 @@ class WebhookSenderTests(unittest.TestCase):
             instances[0].request_arguments[:3],
             ("POST", "/events?source=queue", b"{}"),
         )
+
+    def test_deadline_reader_stops_slow_incremental_progress(self):
+        clock_values = iter((0, 0.04, 0.09, 0.11))
+        deadline = ExchangeDeadline(0.1, lambda: next(clock_values))
+
+        class Socket:
+            def __init__(self):
+                self.calls = 0
+                self.timeouts = []
+
+            def settimeout(self, timeout):
+                self.timeouts.append(round(timeout, 2))
+
+            def recv_into(self, buffer):
+                self.calls += 1
+                buffer[0] = 120
+                return 1
+
+        sock = Socket()
+        reader = DeadlineSocketIO(sock, deadline)
+        buffer = bytearray(1)
+        self.assertEqual(reader.readinto(buffer), 1)
+        self.assertEqual(reader.readinto(buffer), 1)
+        with self.assertRaisesRegex(TimeoutError, "deadline exceeded"):
+            reader.readinto(buffer)
+        self.assertEqual(sock.calls, 2)
+        self.assertEqual(sock.timeouts, [0.06, 0.01])
+
+    def test_slow_drip_response_cannot_restart_exchange_timeout(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(200)
+                self.send_header("Content-Length", "30")
+                self.end_headers()
+                for _ in range(30):
+                    try:
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    time.sleep(0.04)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_port
+
+        def resolver(host, requested_port, *, type):
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    6,
+                    "",
+                    ("127.0.0.1", requested_port),
+                ),
+            ]
+
+        transport = HttpTransport(
+            {f"http://127.0.0.1:{port}"},
+            allow_http=True,
+            allow_non_global_addresses=True,
+            resolver=resolver,
+        )
+        started = time.monotonic()
+        try:
+            with self.assertRaises(TimeoutError):
+                transport.post(
+                    f"http://127.0.0.1:{port}/webhook",
+                    b"{}",
+                    {"Content-Type": "application/json"},
+                    0.12,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(1)
+        self.assertLess(time.monotonic() - started, 0.7)
 
     def test_recovered_delivery_fences_a_stale_result(self):
         self.enqueue()
@@ -463,3 +557,4 @@ class WebhookSenderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+    ExchangeDeadline,
