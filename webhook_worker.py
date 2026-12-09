@@ -84,8 +84,12 @@ class WebhookWorker:
     ):
         if not callable(handler):
             raise TypeError("handler must be callable")
-        if isinstance(lease_seconds, bool) or lease_seconds <= 0:
-            raise ValueError("lease_seconds must be positive")
+        if (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds < 1
+        ):
+            raise ValueError("lease_seconds must be a positive integer")
         self.store = store
         self.handler = handler
         self.retry_policy = retry_policy or RetryPolicy()
