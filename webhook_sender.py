@@ -469,7 +469,7 @@ class DeliveryWorker:
                 delivery, now, error_code=type(error).__name__
             )
             return RunResult.FAILED
-        except (OSError, TimeoutError) as error:
+        except (OSError, TimeoutError, http.client.HTTPException) as error:
             return self._retry_or_fail(
                 delivery, now, error_code=type(error).__name__
             )

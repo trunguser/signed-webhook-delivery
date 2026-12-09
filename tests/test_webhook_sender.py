@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import sqlite3
 import socket
@@ -585,6 +586,21 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(
             self.row("attempts"),
             [(1, None, "TimeoutError"), (2, None, "TimeoutError")],
+        )
+
+    def test_malformed_http_response_is_recorded_and_retried(self):
+        self.enqueue()
+        worker, _ = self.worker([
+            http.client.BadStatusLine("private upstream response")
+        ])
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.row("delivery"),
+            ("queued", 1, 110, None, "BadStatusLine"),
+        )
+        self.assertEqual(
+            self.row("attempts"),
+            [(1, None, "BadStatusLine")],
         )
 
     def test_unknown_key_fails_without_network_call(self):
