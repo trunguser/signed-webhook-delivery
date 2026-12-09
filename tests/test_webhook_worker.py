@@ -128,6 +128,10 @@ class WebhookWorkerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     RetryPolicy(jitter_ratio=jitter_ratio)
 
+    def test_worker_rejects_fractional_lease_duration(self):
+        with self.assertRaises(ValueError):
+            WebhookWorker(self.store, lambda job: None, lease_seconds=1.5)
+
 
 if __name__ == "__main__":
     unittest.main()
