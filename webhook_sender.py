@@ -47,13 +47,23 @@ class DeadlineSocketIO(io.RawIOBase):
         super().__init__()
         self.sock = sock
         self.deadline = deadline
+        self.reader = sock.makefile("rb", buffering=0) if hasattr(sock, "makefile") else None
 
     def readable(self):
         return True
 
     def readinto(self, buffer):
         self.sock.settimeout(self.deadline.remaining())
+        if self.reader is not None:
+            return self.reader.readinto(buffer)
         return self.sock.recv_into(buffer)
+
+    def close(self):
+        try:
+            if self.reader is not None:
+                self.reader.close()
+        finally:
+            super().close()
 
 
 class DeadlineSocket:
