@@ -17,6 +17,14 @@ from webhook_worker import RetryPolicy, RunResult
 RETRYABLE_STATUS = {408, 425, 429}
 
 
+class DestinationPolicyError(ValueError):
+    pass
+
+
+class DestinationResolutionError(OSError):
+    pass
+
+
 @dataclass(frozen=True)
 class Delivery:
     event_id: str
@@ -189,22 +197,30 @@ class DestinationPolicy:
 
     def _origin(self, url: str, *, require_origin_only=False):
         if not isinstance(url, str) or not url or url != url.strip():
-            raise ValueError("delivery URL must be a non-empty trimmed string")
+            raise DestinationPolicyError(
+                "delivery URL must be a non-empty trimmed string"
+            )
         parsed = urlsplit(url)
         schemes = {"https", "http"} if self.allow_http else {"https"}
         if parsed.scheme not in schemes or not parsed.hostname:
-            raise ValueError("delivery URL must use an allowed HTTP scheme")
+            raise DestinationPolicyError(
+                "delivery URL must use an allowed HTTP scheme"
+            )
         if parsed.username or parsed.password or parsed.fragment:
-            raise ValueError("delivery URL must not contain credentials or a fragment")
+            raise DestinationPolicyError(
+                "delivery URL must not contain credentials or a fragment"
+            )
         try:
             parsed.hostname.encode("ascii")
             port = parsed.port
         except (UnicodeEncodeError, ValueError) as error:
-            raise ValueError("delivery URL contains an invalid host or port") from error
+            raise DestinationPolicyError(
+                "delivery URL contains an invalid host or port"
+            ) from error
         if require_origin_only and (
             parsed.path not in ("", "/") or parsed.query
         ):
-            raise ValueError("allowed destination must be an origin")
+            raise DestinationPolicyError("allowed destination must be an origin")
         default_port = 443 if parsed.scheme == "https" else 80
         return parsed.scheme, parsed.hostname.lower(), port or default_port
 
@@ -212,7 +228,9 @@ class DestinationPolicy:
         parsed = urlsplit(url)
         origin = self._origin(url)
         if origin not in self.allowed_origins:
-            raise ValueError("delivery destination is not allowlisted")
+            raise DestinationPolicyError(
+                "delivery destination is not allowlisted"
+            )
         return parsed
 
 
@@ -291,21 +309,29 @@ class HttpTransport:
                 type=socket.SOCK_STREAM,
             )
         except OSError as error:
-            raise ValueError("delivery destination resolution failed") from error
+            raise DestinationResolutionError(
+                "delivery destination resolution failed"
+            ) from error
         addresses = []
         for record in records:
             try:
                 address = ipaddress.ip_address(record[4][0])
             except (IndexError, TypeError, ValueError) as error:
-                raise ValueError("delivery destination resolution was invalid") from error
+                raise DestinationPolicyError(
+                    "delivery destination resolution was invalid"
+                ) from error
             if address not in addresses:
                 addresses.append(address)
         if not addresses:
-            raise ValueError("delivery destination resolved to no addresses")
+            raise DestinationPolicyError(
+                "delivery destination resolved to no addresses"
+            )
         if not self.allow_non_global_addresses and any(
             not address.is_global for address in addresses
         ):
-            raise ValueError("delivery destination resolved to a non-global address")
+            raise DestinationPolicyError(
+                "delivery destination resolved to a non-global address"
+            )
         return parsed, tuple(str(address) for address in addresses)
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
@@ -370,6 +396,11 @@ class DeliveryWorker:
             status = self.transport.post(
                 delivery.url, delivery.body, headers, self.timeout_seconds
             )
+        except DestinationPolicyError as error:
+            self.store.finish_attempt(
+                delivery, now, error_code=type(error).__name__
+            )
+            return RunResult.FAILED
         except (OSError, TimeoutError) as error:
             return self._retry_or_fail(
                 delivery, now, error_code=type(error).__name__

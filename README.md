@@ -301,6 +301,13 @@ A timeout does not prove that the receiver rejected the request. Retries retain
 the same idempotency key so a compliant receiver can safely recognize an
 already-processed delivery.
 
+Resolver outages are classified as transient delivery failures: the worker
+records only `DestinationResolutionError`, applies its bounded retry policy,
+and does not persist resolver details. Destination-policy violations are
+terminal because retrying the same disallowed origin or address set cannot make
+it compliant. They are recorded only as `DestinationPolicyError`; the rejected
+URL and policy message are not written to attempt history.
+
 If SQLite schema initialization fails while the handler is being created, application startup fails rather than accepting requests without a usable receipt store. Runtime SQLite errors during request handling receive the generic `503` response above.
 
 Each SQLite component records its own schema version in
@@ -368,7 +375,8 @@ semantics, retryable and permanent HTTP responses, timeouts, key retirement,
 attempt-budget exhaustion, stale-lease fencing, attempt-history rollback,
 default-deny destination policy, exact-origin matching, port substitution, and
 explicit local HTTP opt-in. Resolution tests cover global IPv4 and IPv6 answers,
-mixed-answer rejection, resolver failure, and explicit non-global opt-in.
+mixed-answer rejection, transient resolver retry, terminal policy rejection,
+and explicit non-global opt-in.
 Connection tests prove numeric-address pinning, ordered failover, preservation
 of the original TLS identity, and transport use of the validated address set.
 Failover shares one monotonic connection-time budget: later addresses receive
