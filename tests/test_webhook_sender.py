@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from webhook_sender import (
+    DeadlineSocket,
     DeadlineSocketIO,
     DestinationPolicy,
     DestinationResolutionError,
@@ -502,6 +503,49 @@ class WebhookSenderTests(unittest.TestCase):
             server.server_close()
             thread.join(1)
         self.assertLess(time.monotonic() - started, 0.7)
+
+    def test_connection_close_response_body_is_readable(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = PinnedHTTPConnection(
+                "127.0.0.1", server.server_port, ("127.0.0.1",), timeout=1
+            )
+            connection.request("POST", "/", body=b"{}")
+            response = connection.getresponse()
+            try:
+                self.assertEqual(response.read(), b"ok")
+            finally:
+                response.close()
+                connection.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(1)
+
+    def test_deadline_reader_retains_socket_after_connection_close(self):
+        left, right = socket.socketpair()
+        reader = DeadlineSocket(left, ExchangeDeadline(1)).makefile("rb")
+        try:
+            right.sendall(b"ok")
+            left.close()
+            self.assertEqual(reader.read(2), b"ok")
+        finally:
+            reader.close()
+            right.close()
 
     def test_recovered_delivery_fences_a_stale_result(self):
         self.enqueue()
