@@ -45,9 +45,17 @@ class RetryPolicy:
             raise ValueError("jitter_ratio must be between zero and one")
 
     def delay_seconds(self, attempt_count: int, random_value: float) -> int:
-        if attempt_count < 1:
-            raise ValueError("attempt_count must be positive")
-        if not 0 <= random_value < 1:
+        if (
+            isinstance(attempt_count, bool)
+            or not isinstance(attempt_count, int)
+            or attempt_count < 1
+        ):
+            raise ValueError("attempt_count must be a positive integer")
+        if (
+            isinstance(random_value, bool)
+            or not isinstance(random_value, (int, float))
+            or not 0 <= random_value < 1
+        ):
             raise ValueError("random_value must be in [0, 1)")
         exponential = min(
             self.max_delay_seconds,
