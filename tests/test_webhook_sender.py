@@ -134,6 +134,29 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
         self.assertEqual(self.row("delivery"), ("queued", 1, 110, 503, None))
 
+    def test_retry_scheduling_failure_does_not_strand_delivery_lease(self):
+        def raise_source():
+            raise RuntimeError("random source unavailable")
+
+        sources = (lambda: "0.5", lambda: float("nan"), raise_source)
+        for index, source in enumerate(sources):
+            event_id = f"evt-random-{index}"
+            with self.subTest(index=index):
+                self.enqueue(event_id)
+                transport = FakeTransport([503])
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    transport,
+                    clock=lambda: 100,
+                    random_source=source,
+                )
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    ("failed", 1, 0, 503, "RetrySchedulingError"),
+                )
+
     def test_permanent_client_error_is_not_retried(self):
         self.enqueue()
         worker, _ = self.worker([400])
