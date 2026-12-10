@@ -54,9 +54,13 @@ def _key_id_text(key_id) -> str:
     return key_id
 
 
+def validate_v1_key_id(key_id: str) -> None:
+    _key_id_text(key_id)
+
+
 def validate_v1_key(secret: bytes, key_id: str) -> None:
     _validate_secret(secret)
-    _key_id_text(key_id)
+    validate_v1_key_id(key_id)
 
 
 def sign_v1_request(secret: bytes, body: bytes, timestamp, key_id: str) -> str:

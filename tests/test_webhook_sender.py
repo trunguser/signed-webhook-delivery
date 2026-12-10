@@ -101,6 +101,42 @@ class WebhookSenderTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     DeliveryWorker(self.store, keyring, FakeTransport([]))
 
+    def test_invalid_delivery_input_is_rejected_before_persistence(self):
+        cases = (
+            ("", "https://example.test/webhook", b"{}", "primary"),
+            ("x" * 129, "https://example.test/webhook", b"{}", "primary"),
+            ("evt-url-type", 123, b"{}", "primary"),
+            ("evt-url-space", " https://example.test/webhook", b"{}", "primary"),
+            ("evt-body-type", "https://example.test/webhook", "{}", "primary"),
+            (
+                "evt-body-size",
+                "https://example.test/webhook",
+                b"x" * (64 * 1024 + 1),
+                "primary",
+            ),
+            ("evt-key", "https://example.test/webhook", b"{}", "invalid key"),
+        )
+        for event_id, url, body, key_id in cases:
+            with self.subTest(event_id=event_id):
+                with self.assertRaises(ValueError):
+                    self.store.enqueue(event_id, url, body, key_id)
+        with sqlite3.connect(self.database) as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM outbound_deliveries"
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_delivery_input_accepts_protocol_boundaries(self):
+        self.assertEqual(
+            self.store.enqueue(
+                "e" * 128,
+                "https://example.test/webhook",
+                b"x" * (64 * 1024),
+                "k" * 64,
+            ),
+            "new",
+        )
+
     def test_delivery_worker_rejects_fractional_lease_duration(self):
         with self.assertRaises(ValueError):
             DeliveryWorker(
