@@ -3,6 +3,7 @@
 import http.client
 import io
 import ipaddress
+import math
 import socket
 import sqlite3
 import time
@@ -432,6 +433,13 @@ class DeliveryWorker:
     def __init__(self, store, keyring, transport, *, retry_policy=None,
                  timeout_seconds=10, lease_seconds=30, clock=time.time,
                  random_source=__import__("random").random):
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be positive and finite")
         if (
             isinstance(lease_seconds, bool)
             or not isinstance(lease_seconds, int)

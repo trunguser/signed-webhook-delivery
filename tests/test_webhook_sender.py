@@ -91,6 +91,18 @@ class WebhookSenderTests(unittest.TestCase):
                 lease_seconds=1.5,
             )
 
+    def test_delivery_worker_rejects_invalid_exchange_timeout(self):
+        invalid_timeouts = (0, -1, True, float("nan"), float("inf"), "1")
+        for timeout_seconds in invalid_timeouts:
+            with self.subTest(timeout_seconds=timeout_seconds):
+                with self.assertRaises(ValueError):
+                    DeliveryWorker(
+                        self.store,
+                        {"primary": self.secret},
+                        FakeTransport([]),
+                        timeout_seconds=timeout_seconds,
+                    )
+
     def test_success_signs_request_and_records_history(self):
         body = self.enqueue()
         worker, transport = self.worker([204])
