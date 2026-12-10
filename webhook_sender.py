@@ -13,7 +13,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlite_schema import ensure_component_schema
-from webhook_signature import sign_v1_request, validate_v1_key
+from webhook_signature import (
+    sign_v1_request,
+    validate_v1_key,
+    validate_v1_key_id,
+)
 from webhook_worker import (
     RetryPolicy,
     RetrySchedulingError,
@@ -23,6 +27,8 @@ from webhook_worker import (
 
 
 RETRYABLE_STATUS = {408, 425, 429}
+MAX_DELIVERY_BODY_BYTES = 64 * 1024
+MAX_EVENT_ID_LENGTH = 128
 
 
 class DestinationPolicyError(ValueError):
@@ -171,6 +177,17 @@ class DeliveryStore:
         return connection
 
     def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
+        if (
+            not isinstance(event_id, str)
+            or not event_id
+            or len(event_id) > MAX_EVENT_ID_LENGTH
+        ):
+            raise ValueError("event id must contain 1-128 characters")
+        if not isinstance(url, str) or not url or url != url.strip():
+            raise ValueError("delivery URL must be a non-empty trimmed string")
+        if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:
+            raise ValueError("delivery body must be bytes no larger than 64 KiB")
+        validate_v1_key_id(key_id)
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
