@@ -105,6 +105,9 @@ class WebhookSenderTests(unittest.TestCase):
         cases = (
             ("", "https://example.test/webhook", b"{}", "primary"),
             ("x" * 129, "https://example.test/webhook", b"{}", "primary"),
+            ("line\r\nInjected: value", "https://example.test/webhook", b"{}", "primary"),
+            ("event with space", "https://example.test/webhook", b"{}", "primary"),
+            ("event-🙂", "https://example.test/webhook", b"{}", "primary"),
             ("evt-url-type", 123, b"{}", "primary"),
             ("evt-url-space", " https://example.test/webhook", b"{}", "primary"),
             ("evt-body-type", "https://example.test/webhook", "{}", "primary"),
@@ -133,6 +136,15 @@ class WebhookSenderTests(unittest.TestCase):
                 "https://example.test/webhook",
                 b"x" * (64 * 1024),
                 "k" * 64,
+            ),
+            "new",
+        )
+        self.assertEqual(
+            self.store.enqueue(
+                "evt_1.v2~retry",
+                "https://example.test/webhook",
+                b"{}",
+                "primary",
             ),
             "new",
         )
