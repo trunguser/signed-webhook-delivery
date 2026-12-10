@@ -140,6 +140,18 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(worker.run_once(), RunResult.FAILED)
         self.assertEqual(self.row("delivery"), ("failed", 1, 0, 400, None))
 
+    def test_invalid_transport_status_is_recorded_without_stranding_lease(self):
+        for index, status in enumerate((True, 204.5, "204", 99, 600)):
+            event_id = f"evt-invalid-{index}"
+            with self.subTest(status=status):
+                self.enqueue(event_id)
+                worker, _ = self.worker([status])
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    ("failed", 1, 0, None, "InvalidTransportStatus"),
+                )
+
     def test_redirect_is_permanent_and_not_followed(self):
         self.enqueue()
         worker, transport = self.worker([302])

@@ -492,6 +492,15 @@ class DeliveryWorker:
             return self._retry_or_fail(
                 delivery, now, error_code=type(error).__name__
             )
+        if (
+            isinstance(status, bool)
+            or not isinstance(status, int)
+            or not 100 <= status <= 599
+        ):
+            self.store.finish_attempt(
+                delivery, now, error_code="InvalidTransportStatus"
+            )
+            return RunResult.FAILED
         if 200 <= status < 300:
             self.store.finish_attempt(delivery, now, status=status, succeeded=True)
             return RunResult.SUCCEEDED
