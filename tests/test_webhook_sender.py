@@ -82,6 +82,13 @@ class WebhookSenderTests(unittest.TestCase):
         )
         return worker, transport
 
+    def attempt_time(self, event_id="evt-1"):
+        with sqlite3.connect(self.database) as connection:
+            return connection.execute(
+                "SELECT attempted_at FROM delivery_attempts WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()[0]
+
     def test_invalid_signing_keyring_is_rejected_before_claim(self):
         invalid_keyrings = (
             {},
@@ -133,6 +140,62 @@ class WebhookSenderTests(unittest.TestCase):
         worker, _ = self.worker([503])
         self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
         self.assertEqual(self.row("delivery"), ("queued", 1, 110, 503, None))
+
+    def test_retry_delay_starts_when_network_attempt_finishes(self):
+        self.enqueue()
+        clock_values = iter((100, 130))
+        transport = FakeTransport([503])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: next(clock_values),
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(self.row("delivery"), ("queued", 1, 140, 503, None))
+        self.assertEqual(self.attempt_time(), 130)
+
+    def test_invalid_completion_clock_does_not_strand_delivery(self):
+        self.enqueue()
+        clock_values = iter((100, "invalid"))
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            FakeTransport([503]),
+            clock=lambda: next(clock_values),
+        )
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.row("delivery"),
+            ("failed", 1, 0, None, "InvalidClockValue"),
+        )
+        self.assertEqual(self.attempt_time(), 100)
+
+    def test_invalid_start_clock_is_rejected_before_claim(self):
+        invalid_values = (True, "100", float("nan"), float("inf"), -1)
+        for index, value in enumerate(invalid_values):
+            event_id = f"evt-clock-{index}"
+            with self.subTest(value=value):
+                self.enqueue(event_id)
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    FakeTransport([]),
+                    clock=lambda value=value: value,
+                )
+                with self.assertRaisesRegex(ValueError, "clock"):
+                    worker.run_once()
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    ("queued", 0, 0, None, None),
+                )
 
     def test_retry_scheduling_failure_does_not_strand_delivery_lease(self):
         def raise_source():

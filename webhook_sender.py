@@ -465,7 +465,7 @@ class DeliveryWorker:
         self.random_source = random_source
 
     def run_once(self) -> RunResult:
-        now = int(self.clock())
+        now = self._clock_seconds()
         delivery = self.store.claim_next(now, self.lease_seconds)
         if delivery is None:
             return RunResult.IDLE
@@ -489,30 +489,61 @@ class DeliveryWorker:
                 delivery.url, delivery.body, headers, self.timeout_seconds
             )
         except DestinationPolicyError as error:
+            completed_at = self._completion_time(delivery, now)
+            if completed_at is None:
+                return RunResult.FAILED
             self.store.finish_attempt(
-                delivery, now, error_code=type(error).__name__
+                delivery, completed_at, error_code=type(error).__name__
             )
             return RunResult.FAILED
         except (OSError, TimeoutError, http.client.HTTPException) as error:
+            completed_at = self._completion_time(delivery, now)
+            if completed_at is None:
+                return RunResult.FAILED
             return self._retry_or_fail(
-                delivery, now, error_code=type(error).__name__
+                delivery, completed_at, error_code=type(error).__name__
             )
+        completed_at = self._completion_time(delivery, now)
+        if completed_at is None:
+            return RunResult.FAILED
         if (
             isinstance(status, bool)
             or not isinstance(status, int)
             or not 100 <= status <= 599
         ):
             self.store.finish_attempt(
-                delivery, now, error_code="InvalidTransportStatus"
+                delivery, completed_at, error_code="InvalidTransportStatus"
             )
             return RunResult.FAILED
         if 200 <= status < 300:
-            self.store.finish_attempt(delivery, now, status=status, succeeded=True)
+            self.store.finish_attempt(
+                delivery, completed_at, status=status, succeeded=True
+            )
             return RunResult.SUCCEEDED
         if status in RETRYABLE_STATUS or 500 <= status < 600:
-            return self._retry_or_fail(delivery, now, status=status)
-        self.store.finish_attempt(delivery, now, status=status)
+            return self._retry_or_fail(delivery, completed_at, status=status)
+        self.store.finish_attempt(delivery, completed_at, status=status)
         return RunResult.FAILED
+
+    def _clock_seconds(self):
+        value = self.clock()
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError("clock must return non-negative finite Unix seconds")
+        return int(value)
+
+    def _completion_time(self, delivery, started_at):
+        try:
+            return max(started_at, self._clock_seconds())
+        except Exception:
+            self.store.finish_attempt(
+                delivery, started_at, error_code="InvalidClockValue"
+            )
+            return None
 
     def _retry_or_fail(self, delivery, now, *, status=None, error_code=None):
         if delivery.attempt_count >= self.retry_policy.max_attempts:

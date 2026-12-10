@@ -324,6 +324,14 @@ A timeout does not prove that the receiver rejected the request. Retries retain
 the same idempotency key so a compliant receiver can safely recognize an
 already-processed delivery.
 
+The signature timestamp and lease begin immediately before the network call,
+while attempt history and retry backoff use a second wall-clock sample taken
+after that call finishes. A backward wall-clock adjustment is clamped to the
+start time. If the completion sample is unavailable or invalid, the worker
+records terminal `InvalidClockValue` from the known start time rather than
+leaving the delivery leased. This prevents network time from consuming the
+configured retry delay.
+
 Resolver outages are classified as transient delivery failures: the worker
 records only `DestinationResolutionError`, applies its bounded retry policy,
 and does not persist resolver details. Destination-policy violations are
