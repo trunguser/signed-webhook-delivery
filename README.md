@@ -72,6 +72,12 @@ signatures share the same generic `401` response. The body remains bytes until
 verification succeeds; parsing JSON first could change whitespace, encoding,
 or field order.
 
+Clock access is an authentication dependency. A non-callable clock fails
+handler construction, while an exception or invalid request-time sample
+returns generic `503 service unavailable` without recording a receipt. A retry
+can be accepted after the clock recovers. Boolean, negative, non-numeric, and
+non-finite samples are not interpreted as Unix seconds.
+
 ## HTTP contract
 
 Send a JSON object to `POST /webhook` with `Content-Type: application/json`.
