@@ -82,6 +82,18 @@ class WebhookSenderTests(unittest.TestCase):
         )
         return worker, transport
 
+    def test_invalid_signing_keyring_is_rejected_before_claim(self):
+        invalid_keyrings = (
+            {},
+            {"primary": "not-bytes"},
+            {"primary": b""},
+            {"invalid key id": self.secret},
+        )
+        for keyring in invalid_keyrings:
+            with self.subTest(keyring=keyring):
+                with self.assertRaises(ValueError):
+                    DeliveryWorker(self.store, keyring, FakeTransport([]))
+
     def test_delivery_worker_rejects_fractional_lease_duration(self):
         with self.assertRaises(ValueError):
             DeliveryWorker(

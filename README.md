@@ -270,6 +270,12 @@ count, schedule, and bounded attempt history. `DeliveryWorker` signs every
 attempt with a fresh timestamp and the configured v1 key, then sends the event
 with an `Idempotency-Key` matching the event ID.
 
+Worker construction validates the complete signing keyring before any delivery
+can be claimed. An empty keyring, unsafe key ID, empty secret, or non-byte
+secret fails startup instead of leaving a claimed delivery leased after a
+signing error. A delivery that references a valid but unavailable key ID still
+fails as `UnknownKeyId` without making a network request.
+
 The sender accepts `2xx` as success; retries `408`, `425`, `429`, `5xx`, and
 network timeouts; and treats other responses as permanent. Redirects are not
 followed, preventing authentication headers from crossing into another origin.

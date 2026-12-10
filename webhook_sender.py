@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlite_schema import ensure_component_schema
-from webhook_signature import sign_v1_request
+from webhook_signature import sign_v1_request, validate_v1_key
 from webhook_worker import RetryPolicy, RunResult
 
 
@@ -448,6 +448,10 @@ class DeliveryWorker:
             raise ValueError("lease_seconds must be a positive integer")
         self.store = store
         self.keyring = dict(keyring)
+        if not self.keyring:
+            raise ValueError("keyring must contain at least one signing key")
+        for key_id, secret in self.keyring.items():
+            validate_v1_key(secret, key_id)
         self.transport = transport
         self.retry_policy = retry_policy or RetryPolicy()
         self.timeout_seconds = timeout_seconds
