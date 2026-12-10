@@ -29,6 +29,9 @@ from webhook_worker import (
 RETRYABLE_STATUS = {408, 425, 429}
 MAX_DELIVERY_BODY_BYTES = 64 * 1024
 MAX_EVENT_ID_LENGTH = 128
+EVENT_ID_CHARACTERS = frozenset(
+    "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+)
 
 
 class DestinationPolicyError(ValueError):
@@ -181,8 +184,9 @@ class DeliveryStore:
             not isinstance(event_id, str)
             or not event_id
             or len(event_id) > MAX_EVENT_ID_LENGTH
+            or any(character not in EVENT_ID_CHARACTERS for character in event_id)
         ):
-            raise ValueError("event id must contain 1-128 characters")
+            raise ValueError("event id must be a 1-128 character HTTP token")
         if not isinstance(url, str) or not url or url != url.strip():
             raise ValueError("delivery URL must be a non-empty trimmed string")
         if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:
