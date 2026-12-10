@@ -258,6 +258,11 @@ retry-scheduled, and terminally failed executions. Retries use capped
 exponential backoff with symmetric jitter. The attempt budget is checked before
 another retry is scheduled, preventing poison messages from cycling forever.
 
+The final jittered delay is bounded from one second through
+`max_delay_seconds`. Applying those bounds after jitter prevents a zero-delay
+hot retry loop and ensures positive jitter cannot exceed the operator's stated
+maximum backoff.
+
 Handler exception messages are not persisted because they can contain payloads,
 tokens, or upstream details. Only the exception class name is stored as a
 bounded diagnostic code. Storage transition failures are raised to the caller
