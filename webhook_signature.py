@@ -11,11 +11,19 @@ KEY_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 PROTOCOL_VERSION = "v1"
 
 
-def _validate_secret_and_body(secret: bytes, body: bytes) -> None:
+def _validate_secret(secret: bytes) -> None:
     if not isinstance(secret, bytes) or not secret:
         raise ValueError("secret must be non-empty bytes")
+
+
+def _validate_body(body: bytes) -> None:
     if not isinstance(body, bytes):
         raise TypeError("body must be bytes")
+
+
+def _validate_secret_and_body(secret: bytes, body: bytes) -> None:
+    _validate_secret(secret)
+    _validate_body(body)
 
 
 def sign_payload(secret: bytes, body: bytes) -> str:
@@ -46,11 +54,17 @@ def _key_id_text(key_id) -> str:
     return key_id
 
 
+def validate_v1_key(secret: bytes, key_id: str) -> None:
+    _validate_secret(secret)
+    _key_id_text(key_id)
+
+
 def sign_v1_request(secret: bytes, body: bytes, timestamp, key_id: str) -> str:
     """Sign the complete v1 protocol context and exact raw body."""
-    _validate_secret_and_body(secret, body)
+    validate_v1_key(secret, key_id)
+    _validate_body(body)
     timestamp_text = _timestamp_text(timestamp)
-    key_id_text = _key_id_text(key_id)
+    key_id_text = key_id
     message = (
         PROTOCOL_VERSION.encode("ascii")
         + b"."
