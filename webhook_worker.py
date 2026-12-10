@@ -78,7 +78,10 @@ class RetryPolicy:
             self.base_delay_seconds * (2 ** (attempt_count - 1)),
         )
         multiplier = 1 - self.jitter_ratio + (2 * self.jitter_ratio * random_value)
-        return max(0, round(exponential * multiplier))
+        return min(
+            self.max_delay_seconds,
+            max(1, round(exponential * multiplier)),
+        )
 
 
 class WebhookWorker:
