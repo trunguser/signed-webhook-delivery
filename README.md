@@ -282,6 +282,12 @@ followed, preventing authentication headers from crossing into another origin.
 The production transport requires HTTPS, rejects URL credentials and fragments,
 uses a bounded timeout, and reads only a bounded response prefix.
 
+A transport result must be an integer HTTP status from 100 through 599. A
+contract-violating result is recorded as the bounded terminal code
+`InvalidTransportStatus`, without persisting the supplied value. This prevents
+custom transports from misclassifying fractional or boolean values as success
+or leaving a claimed delivery leased after a comparison error.
+
 `HttpTransport` is default-deny. Its operator supplies an explicit set of
 allowed origins, and every delivery must match the approved scheme, host, and
 effective port exactly. Paths and queries may vary within an approved origin.
