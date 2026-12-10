@@ -1,6 +1,7 @@
 """Minimal HTTP receiver for timestamped signed webhook deliveries."""
 import argparse
 import json
+import math
 import os
 import sqlite3
 import time
@@ -54,6 +55,19 @@ def _is_json_content_type(value):
         return False
     return parameter.strip().strip('"').lower() == "utf-8"
 
+
+def _clock_seconds(clock):
+    value = clock()
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("clock must return non-negative finite Unix seconds")
+    return int(value)
+
+
 def _validate_keys(keys):
     if isinstance(keys, bytes):
         if not keys:
@@ -88,6 +102,8 @@ def make_handler(
     timestamp_tolerance_seconds: int = DEFAULT_TIMESTAMP_TOLERANCE_SECONDS,
 ):
     keys = _validate_keys(keys)
+    if not callable(clock):
+        raise TypeError("clock must be callable")
     if (
         isinstance(timestamp_tolerance_seconds, bool)
         or not isinstance(timestamp_tolerance_seconds, int)
@@ -97,6 +113,13 @@ def make_handler(
     store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
+        def _current_time(self):
+            try:
+                return _clock_seconds(clock)
+            except Exception:
+                self._reply(503, b"service unavailable")
+                return None
+
         def _request_headers(self):
             names = (
                 "Content-Length",
@@ -146,28 +169,36 @@ def make_handler(
             timestamp = headers["X-Webhook-Timestamp"]
             signature = headers["X-Hub-Signature-256"]
             if isinstance(keys, bytes):
+                current_time = self._current_time()
+                if current_time is None:
+                    return
                 authenticated = verify_request(
                     keys,
                     body,
                     signature,
                     timestamp,
-                    now=int(clock()),
+                    now=current_time,
                     tolerance_seconds=timestamp_tolerance_seconds,
                 )
             else:
                 key_id = headers["X-Webhook-Key-Id"]
                 version = headers["X-Webhook-Version"]
                 secret = keys.get(key_id) if isinstance(key_id, str) else None
-                authenticated = secret is not None and verify_v1_request(
-                    secret,
-                    body,
-                    signature,
-                    timestamp,
-                    key_id,
-                    version,
-                    now=int(clock()),
-                    tolerance_seconds=timestamp_tolerance_seconds,
-                )
+                authenticated = False
+                if secret is not None:
+                    current_time = self._current_time()
+                    if current_time is None:
+                        return
+                    authenticated = verify_v1_request(
+                        secret,
+                        body,
+                        signature,
+                        timestamp,
+                        key_id,
+                        version,
+                        now=current_time,
+                        tolerance_seconds=timestamp_tolerance_seconds,
+                    )
             if not authenticated:
                 self._reply(401, b"unauthorized")
                 return

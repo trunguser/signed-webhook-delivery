@@ -6,7 +6,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from webhook_receiver import MAX_BODY_BYTES, make_handler
+from webhook_receiver import MAX_BODY_BYTES, _clock_seconds, make_handler
 from webhook_signature import sign_request, sign_v1_request
 
 
@@ -87,6 +87,64 @@ class ReceiverTests(unittest.TestCase):
 
     def test_future_signed_request_outside_skew_is_rejected(self):
         self.assertEqual(self.signed_request(b'{"id":"evt-future"}', int(time.time()) + 301)[0], 401)
+
+    def test_clock_failure_returns_503_and_retry_can_be_accepted(self):
+        clock_values = iter(("invalid", 100))
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "clock.sqlite3")
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(
+                    self.secret,
+                    database_path,
+                    clock=lambda: next(clock_values),
+                    timestamp_tolerance_seconds=0,
+                ),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            body = b'{"id":"evt-clock-retry"}'
+            signature = sign_request(self.secret, body, 100)
+
+            def send():
+                connection = http.client.HTTPConnection(
+                    "127.0.0.1", server.server_port, timeout=2
+                )
+                try:
+                    connection.request(
+                        "POST",
+                        "/webhook",
+                        body=body,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Hub-Signature-256": signature,
+                            "X-Webhook-Timestamp": "100",
+                        },
+                    )
+                    response = connection.getresponse()
+                    return response.status, response.read()
+                finally:
+                    connection.close()
+
+            try:
+                self.assertEqual(send(), (503, b"service unavailable"))
+                self.assertEqual(send(), (200, b"accepted"))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def test_non_callable_clock_is_rejected_at_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "clock.sqlite3")
+            with self.assertRaises(TypeError):
+                make_handler(self.secret, database_path, clock=100)
+
+    def test_invalid_clock_samples_are_rejected(self):
+        for value in (True, -1, "100", float("nan"), float("inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    _clock_seconds(lambda value=value: value)
 
     def test_malformed_signed_timestamp_is_rejected(self):
         body = b'{"id":"evt-malformed-time"}'
