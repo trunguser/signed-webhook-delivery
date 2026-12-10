@@ -13,6 +13,18 @@ class RunResult(Enum):
     FAILED = "failed"
 
 
+class RetrySchedulingError(Exception):
+    pass
+
+
+def retry_delay_seconds(retry_policy, attempt_count, random_source) -> int:
+    try:
+        random_value = random_source()
+        return retry_policy.delay_seconds(attempt_count, random_value)
+    except Exception as error:
+        raise RetrySchedulingError from error
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     max_attempts: int = 5
@@ -110,9 +122,16 @@ class WebhookWorker:
                 if not self.store.fail(job, error_code):
                     raise RuntimeError("job lease was lost while recording failure")
                 return RunResult.FAILED
-            delay = self.retry_policy.delay_seconds(
-                job.attempt_count, self.random_source()
-            )
+            try:
+                delay = retry_delay_seconds(
+                    self.retry_policy, job.attempt_count, self.random_source
+                )
+            except RetrySchedulingError:
+                if not self.store.fail(job, "RetrySchedulingError"):
+                    raise RuntimeError(
+                        "job lease was lost while recording retry scheduling failure"
+                    )
+                return RunResult.FAILED
             if not self.store.fail(
                 job, error_code, retry_at=now + delay
             ):

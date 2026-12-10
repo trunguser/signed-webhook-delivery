@@ -14,7 +14,12 @@ from urllib.parse import urlsplit
 
 from sqlite_schema import ensure_component_schema
 from webhook_signature import sign_v1_request, validate_v1_key
-from webhook_worker import RetryPolicy, RunResult
+from webhook_worker import (
+    RetryPolicy,
+    RetrySchedulingError,
+    RunResult,
+    retry_delay_seconds,
+)
 
 
 RETRYABLE_STATUS = {408, 425, 429}
@@ -515,9 +520,16 @@ class DeliveryWorker:
                 delivery, now, status=status, error_code=error_code
             )
             return RunResult.FAILED
-        delay = self.retry_policy.delay_seconds(
-            delivery.attempt_count, self.random_source()
-        )
+        try:
+            delay = retry_delay_seconds(
+                self.retry_policy, delivery.attempt_count, self.random_source
+            )
+        except RetrySchedulingError:
+            self.store.finish_attempt(
+                delivery, now, status=status,
+                error_code="RetrySchedulingError"
+            )
+            return RunResult.FAILED
         self.store.finish_attempt(
             delivery, now, status=status, error_code=error_code,
             retry_at=now + delay

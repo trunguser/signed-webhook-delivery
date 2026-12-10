@@ -67,6 +67,31 @@ class WebhookWorkerTests(unittest.TestCase):
         self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
         self.assertEqual(self.job_row(), ("queued", 1, 110, None, "ConnectionError"))
 
+    def test_retry_scheduling_failure_does_not_strand_processing_lease(self):
+        def raise_source():
+            raise RuntimeError("random source unavailable")
+
+        sources = (lambda: "0.5", lambda: float("nan"), raise_source)
+        for index, source in enumerate(sources):
+            event_id = f"evt-random-{index}"
+            with self.subTest(index=index):
+                self.add_job(event_id)
+
+                def fail(_job):
+                    raise ConnectionError("handler failed")
+
+                worker = WebhookWorker(
+                    self.store,
+                    fail,
+                    clock=lambda: 100,
+                    random_source=source,
+                )
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(
+                    self.job_row(event_id),
+                    ("failed", 1, 0, None, "RetrySchedulingError"),
+                )
+
     def test_terminal_failure_after_attempt_budget(self):
         self.add_job()
         policy = RetryPolicy(max_attempts=2, jitter_ratio=0)

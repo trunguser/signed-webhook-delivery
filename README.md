@@ -263,6 +263,12 @@ tokens, or upstream details. Only the exception class name is stored as a
 bounded diagnostic code. Storage transition failures are raised to the caller
 instead of being mistaken for successful processing.
 
+Retry jitter is evaluated only after a failed attempt needs rescheduling. If
+the injected random source raises or returns a value outside its contract, the
+claimed job is moved to terminal failure with `RetrySchedulingError` instead
+of remaining leased. The outbound worker applies the same boundary and keeps
+the triggering HTTP status when one exists.
+
 ## Outbound delivery
 
 `DeliveryStore` persists the destination, exact body, key ID, state, attempt
