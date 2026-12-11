@@ -508,7 +508,8 @@ It does **not** yet provide:
 - automatic database migrations or downgrade support;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
-- DNS rebinding protection, IP-range classification, or network-layer egress enforcement;
+- network-layer egress enforcement or a guarantee that an allowlisted hostname's
+  globally routable DNS answers are trustworthy;
 - a service supervisor, business handler, multi-tenant policy layer, or distributed queue.
 
 A captured valid request can still be replayed after its database record is removed. Any deployment beyond loopback requires TLS and a broader operational security design.
