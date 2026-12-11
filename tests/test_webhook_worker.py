@@ -173,6 +173,28 @@ class WebhookWorkerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WebhookWorker(self.store, lambda job: None, lease_seconds=1.5)
 
+    def test_worker_rejects_non_callable_clock_at_startup(self):
+        with self.assertRaises(TypeError):
+            WebhookWorker(self.store, lambda job: None, clock=100)
+
+    def test_invalid_clock_sample_is_rejected_before_claim(self):
+        invalid_values = (True, -1, "100", float("nan"), float("inf"))
+        for index, value in enumerate(invalid_values):
+            event_id = f"evt-clock-{index}"
+            with self.subTest(value=value):
+                self.add_job(event_id)
+                worker = WebhookWorker(
+                    self.store,
+                    lambda job: None,
+                    clock=lambda value=value: value,
+                )
+                with self.assertRaisesRegex(ValueError, "clock"):
+                    worker.run_once()
+                self.assertEqual(
+                    self.job_row(event_id),
+                    ("queued", 0, 0, None, None),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

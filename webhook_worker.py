@@ -1,5 +1,6 @@
 """Lease-based worker orchestration for durable webhook processing jobs."""
 
+import math
 import random
 import time
 from dataclasses import dataclass
@@ -99,6 +100,8 @@ class WebhookWorker:
     ):
         if not callable(handler):
             raise TypeError("handler must be callable")
+        if not callable(clock):
+            raise TypeError("clock must be callable")
         if (
             isinstance(lease_seconds, bool)
             or not isinstance(lease_seconds, int)
@@ -113,7 +116,7 @@ class WebhookWorker:
         self.random_source = random_source
 
     def run_once(self) -> RunResult:
-        now = int(self.clock())
+        now = self._clock_seconds()
         job = self.store.claim_next(now=now, lease_seconds=self.lease_seconds)
         if job is None:
             return RunResult.IDLE
@@ -143,3 +146,14 @@ class WebhookWorker:
         if not self.store.complete(job):
             raise RuntimeError("job lease was lost before completion")
         return RunResult.SUCCEEDED
+
+    def _clock_seconds(self):
+        value = self.clock()
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError("clock must return non-negative finite Unix seconds")
+        return int(value)
