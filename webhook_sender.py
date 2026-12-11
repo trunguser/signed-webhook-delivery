@@ -128,6 +128,15 @@ class Delivery:
     attempt_count: int
 
 
+def _validate_delivery_record(event_id, url, body, key_id):
+    validate_event_id(event_id)
+    if not isinstance(url, str) or not url or url != url.strip():
+        raise ValueError("delivery URL must be a non-empty trimmed string")
+    if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:
+        raise ValueError("delivery body must be bytes no larger than 64 KiB")
+    validate_v1_key_id(key_id)
+
+
 class DeliveryStore:
     def __init__(self, database_path: str):
         self.database_path = str(Path(database_path))
@@ -199,12 +208,7 @@ class DeliveryStore:
         return connection
 
     def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
-        validate_event_id(event_id)
-        if not isinstance(url, str) or not url or url != url.strip():
-            raise ValueError("delivery URL must be a non-empty trimmed string")
-        if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:
-            raise ValueError("delivery body must be bytes no larger than 64 KiB")
-        validate_v1_key_id(key_id)
+        _validate_delivery_record(event_id, url, body, key_id)
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
@@ -503,6 +507,18 @@ class DeliveryWorker:
         delivery = self.store.claim_next(now, self.lease_seconds)
         if delivery is None:
             return RunResult.IDLE
+        try:
+            _validate_delivery_record(
+                delivery.event_id,
+                delivery.url,
+                delivery.body,
+                delivery.key_id,
+            )
+        except ValueError:
+            self.store.finish_attempt(
+                delivery, now, error_code="InvalidStoredDelivery"
+            )
+            return RunResult.FAILED
         secret = self.keyring.get(delivery.key_id)
         if not secret:
             self.store.finish_attempt(

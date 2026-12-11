@@ -328,6 +328,11 @@ Rejected input creates no delivery row. Origin allowlisting, DNS/IP policy, and
 HTTPS enforcement remain send-time controls because they depend on the active
 transport configuration.
 
+The worker revalidates a claimed row before signing or constructing request
+headers. A malformed event ID, URL, body, or key ID is recorded as
+`InvalidStoredDelivery` and closed terminally without reaching the transport.
+This treats legacy or externally modified SQLite content as untrusted input.
+
 Worker construction validates the complete signing keyring before any delivery
 can be claimed. An empty keyring, unsafe key ID, empty secret, or non-byte
 secret fails startup instead of leaving a claimed delivery leased after a
