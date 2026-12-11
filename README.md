@@ -264,6 +264,12 @@ retry-scheduled, and terminally failed executions. Retries use capped
 exponential backoff with symmetric jitter. The attempt budget is checked before
 another retry is scheduled, preventing poison messages from cycling forever.
 
+The processing clock is validated before a job is claimed. A non-callable
+clock fails worker construction, while boolean, negative, non-numeric, and
+non-finite samples fail the run without changing queue state. This keeps an
+invalid scheduling dependency from creating a lease that cannot be reasoned
+about or recovered using the same time domain.
+
 The final jittered delay is bounded from one second through
 `max_delay_seconds`. Applying those bounds after jitter prevents a zero-delay
 hot retry loop and ensures positive jitter cannot exceed the operator's stated
