@@ -9,6 +9,7 @@ import time
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from event_identity import validate_event_id
 from event_store import EventStore
 from webhook_signature import verify_request, verify_v1_request
 
@@ -285,7 +286,9 @@ def make_handler(
                 self._reply(400, b"invalid JSON")
                 return
             event_id = event.get("id")
-            if not isinstance(event_id, str) or not event_id or len(event_id) > 128:
+            try:
+                validate_event_id(event_id)
+            except ValueError:
                 self._reply(400, b"invalid event id")
                 return
             try:

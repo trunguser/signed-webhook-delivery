@@ -96,9 +96,13 @@ concurrent connections accepted by `ThreadingHTTPServer`.
 
 Send a JSON object to `POST /webhook` with `Content-Type: application/json`.
 The media type may include only a UTF-8 charset parameter. The object must contain
-a non-empty string `id` of at most 128 characters. Duplicate keys at any nesting
-level and non-standard constants such as `NaN` or `Infinity` are rejected,
-even when the exact bytes carry a valid signature.
+a non-empty string `id` of at most 128 characters using the HTTP token alphabet.
+The receiver, durable receipt store, and outbound delivery queue apply this same
+identity contract, preventing an event from being accepted upstream and then
+becoming unrepresentable as an `Idempotency-Key`. Spaces, control characters,
+and Unicode are rejected before persistence. Duplicate keys at any nesting level
+and non-standard constants such as `NaN` or `Infinity` are rejected, even when
+the exact bytes carry a valid signature.
 
 ```http
 POST /webhook HTTP/1.1
@@ -433,7 +437,7 @@ tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
 raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
 conflicting request framing, required JSON media types, duplicate object keys,
 strict ASCII-decimal content lengths,
-non-standard numeric constants, liveness and storage-backed readiness, payload
+non-standard numeric constants, shared event-identity validation, liveness and storage-backed readiness, payload
 limits, absolute slow-body deadlines, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit,

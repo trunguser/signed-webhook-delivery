@@ -39,6 +39,21 @@ class ProcessingQueueTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(count, 1)
 
+    def test_invalid_event_identity_is_rejected_before_persistence(self):
+        invalid_ids = ("", "x" * 129, "event with space", "event\nline", "event-🙂")
+        for event_id in invalid_ids:
+            with self.subTest(event_id=event_id):
+                with self.assertRaises(ValueError):
+                    self.store.record(event_id, b"{}")
+        with sqlite3.connect(self.database_path) as connection:
+            receipt_count = connection.execute(
+                "SELECT COUNT(*) FROM received_events"
+            ).fetchone()[0]
+            job_count = connection.execute(
+                "SELECT COUNT(*) FROM processing_jobs"
+            ).fetchone()[0]
+        self.assertEqual((receipt_count, job_count), (0, 0))
+
     def test_claim_complete_and_invalid_transition(self):
         body = b'{"id":"evt-complete"}'
         self.store.record("evt-complete", body)

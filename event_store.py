@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from event_identity import validate_event_id
 from sqlite_schema import ensure_component_schema
 
 
@@ -92,6 +93,7 @@ class EventStore:
 
     def record(self, event_id: str, body: bytes) -> str:
         """Return 'new', 'duplicate', or 'conflict' for an authenticated event."""
+        validate_event_id(event_id)
         digest = hashlib.sha256(body).hexdigest()
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
