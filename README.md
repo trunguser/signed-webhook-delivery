@@ -270,6 +270,13 @@ non-finite samples fail the run without changing queue state. This keeps an
 invalid scheduling dependency from creating a lease that cannot be reasoned
 about or recovered using the same time domain.
 
+Failed processing attempts take a second clock sample after the handler
+returns. Retry backoff starts from that completion time rather than from the
+original claim, so handler runtime cannot consume the delay and trigger an
+immediate retry. A backward adjustment is clamped to the claim time. If the
+completion sample is invalid, the job is moved to terminal failure with the
+bounded code `InvalidClockValue` instead of remaining leased.
+
 The final jittered delay is bounded from one second through
 `max_delay_seconds`. Applying those bounds after jitter prevents a zero-delay
 hot retry loop and ensures positive jitter cannot exceed the operator's stated
