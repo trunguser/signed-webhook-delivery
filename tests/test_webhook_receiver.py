@@ -1,4 +1,7 @@
 import http.client
+import select
+import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -242,6 +245,72 @@ class ReceiverTests(unittest.TestCase):
         body = b"x" * (MAX_BODY_BYTES + 1)
         timestamp = int(time.time())
         self.assertEqual(self.request(body, sign_request(self.secret, body, timestamp), timestamp)[0], 413)
+
+    def test_partial_body_is_bounded_by_absolute_read_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "body-timeout.sqlite3")
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(
+                    self.secret,
+                    database_path,
+                    body_read_timeout_seconds=0.05,
+                ),
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            client = socket.create_connection(
+                ("127.0.0.1", server.server_port), timeout=1
+            )
+            client.settimeout(1)
+            headers = (
+                b"POST /webhook HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: 32\r\n"
+                b"X-Webhook-Timestamp: 100\r\n"
+                b"X-Hub-Signature-256: sha256=" + b"0" * 64 + b"\r\n\r\n"
+            )
+            started_at = time.monotonic()
+            try:
+                client.sendall(headers)
+                for _ in range(32):
+                    client.sendall(b"x")
+                    time.sleep(0.02)
+                    if select.select([client], [], [], 0)[0]:
+                        break
+                response = client.recv(4096)
+                elapsed = time.monotonic() - started_at
+            finally:
+                client.close()
+                server.shutdown()
+                server.server_close()
+                thread.join()
+            self.assertIn(b" 408 ", response.split(b"\r\n", 1)[0])
+            self.assertLess(elapsed, 0.5)
+            with sqlite3.connect(database_path) as connection:
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM received_events"
+                ).fetchone()[0]
+            self.assertEqual(count, 0)
+
+    def test_invalid_body_read_deadline_configuration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = str(Path(directory) / "deadline.sqlite3")
+            for value in (0, -1, True, "1", float("nan"), float("inf")):
+                with self.subTest(value=value):
+                    with self.assertRaises(ValueError):
+                        make_handler(
+                            self.secret,
+                            database_path,
+                            body_read_timeout_seconds=value,
+                        )
+            with self.assertRaises(TypeError):
+                make_handler(
+                    self.secret,
+                    database_path,
+                    monotonic_clock=100,
+                )
 
     def test_get_is_not_allowed(self):
         self.assertEqual(self.request(None, method="GET")[0], 405)
