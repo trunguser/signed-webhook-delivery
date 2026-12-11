@@ -245,6 +245,56 @@ class WebhookSenderTests(unittest.TestCase):
                     ("queued", 0, 0, None, None),
                 )
 
+    def test_exchange_clock_failure_does_not_strand_delivery_lease(self):
+        def raise_clock_error():
+            raise RuntimeError("monotonic clock unavailable")
+
+        clock_sources = (raise_clock_error, lambda: float("nan"))
+        for index, clock_source in enumerate(clock_sources):
+            event_id = f"evt-exchange-clock-{index}"
+            with self.subTest(index=index):
+                self.enqueue(event_id)
+
+                def resolver(_host, port, *, type):
+                    return [
+                        (
+                            socket.AF_INET,
+                            type,
+                            socket.IPPROTO_TCP,
+                            "",
+                            ("93.184.216.34", port),
+                        )
+                    ]
+
+                transport = HttpTransport(
+                    {"https://example.test"},
+                    resolver=resolver,
+                    monotonic_clock=clock_source,
+                )
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    transport,
+                    retry_policy=RetryPolicy(
+                        max_attempts=2,
+                        base_delay_seconds=10,
+                        max_delay_seconds=10,
+                        jitter_ratio=0,
+                    ),
+                    clock=lambda: 100,
+                    random_source=lambda: 0.5,
+                )
+
+                self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    ("queued", 1, 110, None, "ExchangeClockError"),
+                )
+                self.assertEqual(
+                    self.row("attempts", event_id),
+                    [(1, None, "ExchangeClockError")],
+                )
+
     def test_retry_scheduling_failure_does_not_strand_delivery_lease(self):
         def raise_source():
             raise RuntimeError("random source unavailable")

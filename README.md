@@ -463,8 +463,10 @@ only the remaining time, and no additional address is attempted after that
 budget is exhausted. The same deadline is carried through TLS setup, request
 writes, response headers, and the bounded response-body read. Every blocking
 read and write receives only the remaining time, so incremental progress cannot
-restart the timeout. Synchronous operating-system DNS resolution happens before
-this deadline and remains an external resolver boundary.
+restart the timeout. An unavailable or invalid monotonic clock is recorded as a
+retryable exchange failure instead of leaving the claimed delivery leased.
+Synchronous operating-system DNS resolution happens before this deadline and
+remains an external resolver boundary.
 
 ### Independent cryptographic vector
 

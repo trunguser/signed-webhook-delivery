@@ -39,17 +39,39 @@ class DestinationResolutionError(OSError):
     pass
 
 
+class ExchangeClockError(OSError):
+    pass
+
+
 class ExchangeDeadline:
     def __init__(self, timeout, clock=time.monotonic):
         self.clock = clock
         self.deadline = None
         if timeout not in (None, socket._GLOBAL_DEFAULT_TIMEOUT):
-            self.deadline = self.clock() + timeout
+            self.deadline = self._clock_seconds() + timeout
+
+    def _clock_seconds(self):
+        try:
+            value = self.clock()
+        except Exception as error:
+            raise ExchangeClockError(
+                "outbound exchange clock unavailable"
+            ) from error
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ExchangeClockError(
+                "outbound exchange clock returned an invalid value"
+            )
+        return value
 
     def remaining(self, fallback=None):
         if self.deadline is None:
             return fallback
-        remaining = self.deadline - self.clock()
+        remaining = self.deadline - self._clock_seconds()
         if remaining <= 0:
             raise TimeoutError("outbound HTTP exchange deadline exceeded")
         return remaining
