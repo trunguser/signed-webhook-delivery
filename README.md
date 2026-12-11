@@ -78,6 +78,13 @@ returns generic `503 service unavailable` without recording a receipt. A retry
 can be accepted after the clock recovers. Boolean, negative, non-numeric, and
 non-finite samples are not interpreted as Unix seconds.
 
+The declared body must arrive within one absolute ten-second window by
+default. Each bounded read uses only the remaining budget, so sending one byte
+at a time cannot restart the timeout. An expired body read returns generic
+`408 request timeout` before authentication or receipt persistence. This
+deadline limits an individual request; it does not cap the total number of
+concurrent connections accepted by `ThreadingHTTPServer`.
+
 ## HTTP contract
 
 Send a JSON object to `POST /webhook` with `Content-Type: application/json`.
@@ -107,6 +114,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `401` | `unauthorized` | Signature is absent, malformed, or incorrect |
 | `404` | HTML error page | POST path is not `/webhook` |
 | `405` | `method not allowed` | GET request |
+| `408` | `request timeout` | The complete declared body did not arrive within the read deadline |
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
 | `415` | `unsupported media type` | Missing or unsupported JSON media type or parameters |
@@ -418,7 +426,7 @@ tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
 raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
 conflicting request framing, required JSON media types, duplicate object keys,
 non-standard numeric constants, liveness and storage-backed readiness, payload
-limits, restart persistence,
+limits, absolute slow-body deadlines, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit,
 commit-before-acknowledgement behavior, independent component schema versions,

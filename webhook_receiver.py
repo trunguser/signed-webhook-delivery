@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import socket
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -13,6 +14,7 @@ from webhook_signature import verify_request, verify_v1_request
 
 MAX_BODY_BYTES = 64 * 1024
 DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
+DEFAULT_BODY_READ_TIMEOUT_SECONDS = 10
 
 
 class InvalidJsonValue(ValueError):
@@ -68,6 +70,18 @@ def _clock_seconds(clock):
     return int(value)
 
 
+def _monotonic_seconds(clock):
+    value = clock()
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("monotonic clock must return non-negative finite seconds")
+    return value
+
+
 def _validate_keys(keys):
     if isinstance(keys, bytes):
         if not keys:
@@ -99,20 +113,67 @@ def make_handler(
     database_path: str,
     *,
     clock=time.time,
+    monotonic_clock=time.monotonic,
     timestamp_tolerance_seconds: int = DEFAULT_TIMESTAMP_TOLERANCE_SECONDS,
+    body_read_timeout_seconds: float = DEFAULT_BODY_READ_TIMEOUT_SECONDS,
 ):
     keys = _validate_keys(keys)
     if not callable(clock):
         raise TypeError("clock must be callable")
+    if not callable(monotonic_clock):
+        raise TypeError("monotonic_clock must be callable")
     if (
         isinstance(timestamp_tolerance_seconds, bool)
         or not isinstance(timestamp_tolerance_seconds, int)
         or timestamp_tolerance_seconds < 0
     ):
         raise ValueError("timestamp tolerance must be a non-negative integer")
+    if (
+        isinstance(body_read_timeout_seconds, bool)
+        or not isinstance(body_read_timeout_seconds, (int, float))
+        or not math.isfinite(body_read_timeout_seconds)
+        or body_read_timeout_seconds <= 0
+    ):
+        raise ValueError("body read timeout must be positive and finite")
     store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
+        def _read_body(self, size):
+            try:
+                deadline = (
+                    _monotonic_seconds(monotonic_clock)
+                    + body_read_timeout_seconds
+                )
+            except Exception:
+                self._reply(503, b"service unavailable")
+                return None
+            body = bytearray()
+            try:
+                while len(body) < size:
+                    remaining = deadline - _monotonic_seconds(monotonic_clock)
+                    if remaining <= 0:
+                        raise TimeoutError
+                    self.connection.settimeout(remaining)
+                    chunk = self.rfile.read1(min(8192, size - len(body)))
+                    if not chunk:
+                        break
+                    body.extend(chunk)
+            except (socket.timeout, TimeoutError):
+                self._reply(408, b"request timeout")
+                return None
+            except OSError:
+                self._reply(400, b"invalid request")
+                return None
+            except Exception:
+                self._reply(503, b"service unavailable")
+                return None
+            finally:
+                try:
+                    self.connection.settimeout(None)
+                except OSError:
+                    pass
+            return bytes(body)
+
         def _current_time(self):
             try:
                 return _clock_seconds(clock)
@@ -162,7 +223,9 @@ def make_handler(
             if size > MAX_BODY_BYTES:
                 self._reply(413, b"payload too large")
                 return
-            body = self.rfile.read(size)
+            body = self._read_body(size)
+            if body is None:
+                return
             if len(body) != size:
                 self._reply(400, b"invalid request")
                 return
@@ -253,6 +316,11 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--database", default="webhook-events.sqlite3")
     parser.add_argument("--timestamp-tolerance", type=int, default=DEFAULT_TIMESTAMP_TOLERANCE_SECONDS)
+    parser.add_argument(
+        "--body-read-timeout",
+        type=float,
+        default=DEFAULT_BODY_READ_TIMEOUT_SECONDS,
+    )
     args = parser.parse_args()
     serialized_keys = os.environ.get("WEBHOOK_KEYS")
     legacy_secret = os.environ.get("WEBHOOK_SECRET")
@@ -277,12 +345,15 @@ def main():
         parser.error("set WEBHOOK_KEYS or WEBHOOK_SECRET")
     if args.timestamp_tolerance < 0:
         parser.error("--timestamp-tolerance must be non-negative")
+    if not math.isfinite(args.body_read_timeout) or args.body_read_timeout <= 0:
+        parser.error("--body-read-timeout must be positive and finite")
     server = ThreadingHTTPServer(
         (args.host, args.port),
         make_handler(
             keys,
             args.database,
             timestamp_tolerance_seconds=args.timestamp_tolerance,
+            body_read_timeout_seconds=args.body_read_timeout,
         ),
     )
     print(f"Listening on http://{args.host}:{args.port}/webhook", flush=True)
