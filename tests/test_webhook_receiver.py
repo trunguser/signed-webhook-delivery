@@ -194,6 +194,40 @@ class ReceiverTests(unittest.TestCase):
             (400, b"ambiguous request"),
         )
 
+    def test_content_length_requires_ascii_decimal_grammar(self):
+        body = b'{"id":"evt-content-length"}'
+        timestamp = int(time.time())
+        signature = sign_request(self.secret, body, timestamp)
+        base = [
+            ("Host", "127.0.0.1"),
+            ("Content-Type", "application/json"),
+            ("X-Webhook-Timestamp", str(timestamp)),
+            ("X-Hub-Signature-256", signature),
+        ]
+        length = str(len(body))
+        invalid_values = (
+            "+" + length,
+            length[0] + "_" + length[1:],
+            length + "," + length,
+            "0x" + format(len(body), "x"),
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.request_with_raw_headers(
+                        body,
+                        base + [("Content-Length", value)],
+                    ),
+                    (400, b"invalid request"),
+                )
+        self.assertEqual(
+            self.request_with_raw_headers(
+                body,
+                base + [("Content-Length", "00" + length)],
+            ),
+            (200, b"accepted"),
+        )
+
     def test_json_media_type_is_required_and_bounded(self):
         body = b'{"id":"evt-media-type"}'
         timestamp = int(time.time())
