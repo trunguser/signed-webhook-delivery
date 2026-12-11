@@ -67,6 +67,74 @@ class WebhookWorkerTests(unittest.TestCase):
         self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
         self.assertEqual(self.job_row(), ("queued", 1, 110, None, "ConnectionError"))
 
+    def test_retry_delay_starts_when_handler_finishes(self):
+        self.add_job()
+        clock_values = iter((100, 130))
+
+        def fail(_job):
+            raise ConnectionError("handler failed")
+
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: next(clock_values),
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.job_row(),
+            ("queued", 1, 140, None, "ConnectionError"),
+        )
+
+    def test_invalid_completion_clock_does_not_strand_processing_lease(self):
+        self.add_job()
+        clock_values = iter((100, "invalid"))
+
+        def fail(_job):
+            raise ConnectionError("handler failed")
+
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            clock=lambda: next(clock_values),
+        )
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.job_row(),
+            ("failed", 1, 0, None, "InvalidClockValue"),
+        )
+
+    def test_backward_completion_clock_is_clamped_to_claim_time(self):
+        self.add_job()
+        clock_values = iter((100, 90))
+
+        def fail(_job):
+            raise ConnectionError("handler failed")
+
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: next(clock_values),
+            random_source=lambda: 0.5,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.job_row(),
+            ("queued", 1, 110, None, "ConnectionError"),
+        )
+
     def test_retry_scheduling_failure_does_not_strand_processing_lease(self):
         def raise_source():
             raise RuntimeError("random source unavailable")

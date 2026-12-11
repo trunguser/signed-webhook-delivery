@@ -124,6 +124,9 @@ class WebhookWorker:
             self.handler(job)
         except Exception as error:  # The job boundary converts handler failure to state.
             error_code = type(error).__name__
+            completed_at = self._completion_time(job, now)
+            if completed_at is None:
+                return RunResult.FAILED
             if job.attempt_count >= self.retry_policy.max_attempts:
                 if not self.store.fail(job, error_code):
                     raise RuntimeError("job lease was lost while recording failure")
@@ -139,7 +142,7 @@ class WebhookWorker:
                     )
                 return RunResult.FAILED
             if not self.store.fail(
-                job, error_code, retry_at=now + delay
+                job, error_code, retry_at=completed_at + delay
             ):
                 raise RuntimeError("job lease was lost while scheduling retry")
             return RunResult.RETRY_SCHEDULED
@@ -157,3 +160,13 @@ class WebhookWorker:
         ):
             raise ValueError("clock must return non-negative finite Unix seconds")
         return int(value)
+
+    def _completion_time(self, job, started_at):
+        try:
+            return max(started_at, self._clock_seconds())
+        except Exception:
+            if not self.store.fail(job, "InvalidClockValue"):
+                raise RuntimeError(
+                    "job lease was lost while recording clock failure"
+                )
+            return None
