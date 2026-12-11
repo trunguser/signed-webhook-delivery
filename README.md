@@ -204,8 +204,8 @@ image contents, and policy at that run time; it is not a claim that the service
 has no vulnerabilities.
 
 The example secret is not suitable for deployment. Runtime secret injection,
-TLS termination, image registry policy, vulnerability scanning, and orchestration
-remain deployment responsibilities.
+TLS termination, image registry policy, ongoing vulnerability monitoring and
+remediation, and orchestration remain deployment responsibilities.
 
 ## Processing state model
 
