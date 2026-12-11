@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from event_identity import validate_event_id
 from sqlite_schema import ensure_component_schema
 from webhook_signature import (
     sign_v1_request,
@@ -28,10 +29,6 @@ from webhook_worker import (
 
 RETRYABLE_STATUS = {408, 425, 429}
 MAX_DELIVERY_BODY_BYTES = 64 * 1024
-MAX_EVENT_ID_LENGTH = 128
-EVENT_ID_CHARACTERS = frozenset(
-    "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-)
 
 
 class DestinationPolicyError(ValueError):
@@ -180,13 +177,7 @@ class DeliveryStore:
         return connection
 
     def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
-        if (
-            not isinstance(event_id, str)
-            or not event_id
-            or len(event_id) > MAX_EVENT_ID_LENGTH
-            or any(character not in EVENT_ID_CHARACTERS for character in event_id)
-        ):
-            raise ValueError("event id must be a 1-128 character HTTP token")
+        validate_event_id(event_id)
         if not isinstance(url, str) or not url or url != url.strip():
             raise ValueError("delivery URL must be a non-empty trimmed string")
         if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:

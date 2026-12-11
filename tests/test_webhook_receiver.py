@@ -1,4 +1,5 @@
 import http.client
+import json
 import select
 import socket
 import sqlite3
@@ -370,6 +371,19 @@ class ReceiverTests(unittest.TestCase):
 
     def test_event_id_is_required(self):
         self.assertEqual(self.signed_request(b'{"event":"build.completed"}')[0], 400)
+
+    def test_event_id_uses_one_safe_identity_grammar(self):
+        for index, event_id in enumerate(("event with space", "event\nline", "event-🙂")):
+            with self.subTest(event_id=event_id):
+                body = json.dumps(
+                    {"id": event_id, "sequence": index},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode()
+                self.assertEqual(
+                    self.signed_request(body),
+                    (400, b"invalid event id"),
+                )
 
     def test_duplicate_is_remembered_after_server_restart(self):
         body = b'{"id":"evt-restart"}'
