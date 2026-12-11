@@ -72,6 +72,13 @@ signatures share the same generic `401` response. The body remains bytes until
 verification succeeds; parsing JSON first could change whitespace, encoding,
 or field order.
 
+`Content-Length` is accepted only as one non-empty sequence of ASCII decimal
+digits. Forms that Python would otherwise coerce, such as a leading plus sign
+or embedded numeric separators, are rejected before any body bytes are read.
+Leading zeroes remain valid HTTP decimal syntax. This narrows the framing
+grammar shared with an upstream proxy without claiming protection from every
+HTTP desynchronization issue outside this application process.
+
 Clock access is an authentication dependency. A non-callable clock fails
 handler construction, while an exception or invalid request-time sample
 returns generic `503 service unavailable` without recording a receipt. A retry
@@ -425,6 +432,7 @@ IDs, overlapping rotation keys, stale and future timestamps, timestamp
 tampering, modified bodies, wrong secrets, malformed input, the RFC 4231
 raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
 conflicting request framing, required JSON media types, duplicate object keys,
+strict ASCII-decimal content lengths,
 non-standard numeric constants, liveness and storage-backed readiness, payload
 limits, absolute slow-body deadlines, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit

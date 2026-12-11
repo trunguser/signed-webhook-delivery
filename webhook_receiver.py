@@ -58,6 +58,17 @@ def _is_json_content_type(value):
     return parameter.strip().strip('"').lower() == "utf-8"
 
 
+def _content_length(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or not value.isascii()
+        or not value.isdigit()
+    ):
+        raise ValueError("content length must contain only ASCII digits")
+    return int(value)
+
+
 def _clock_seconds(clock):
     value = clock()
     if (
@@ -214,7 +225,7 @@ def make_handler(
                 return
             length = headers["Content-Length"]
             try:
-                size = int(length) if length is not None else -1
+                size = _content_length(length)
             except ValueError:
                 size = -1
             if size < 0:
