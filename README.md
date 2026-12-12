@@ -97,6 +97,8 @@ concurrent connections accepted by `ThreadingHTTPServer`.
 Send a JSON object to `POST /webhook` with `Content-Type: application/json`.
 The media type may include only a UTF-8 charset parameter. The object must contain
 a non-empty string `id` of at most 128 characters using the HTTP token alphabet.
+The charset may be written as `utf-8` or exactly quoted as `"utf-8"`; malformed
+or unmatched quoting is rejected instead of being normalized.
 The receiver, durable receipt store, and outbound delivery queue apply this same
 identity contract, preventing an event from being accepted upstream and then
 becoming unrepresentable as an `Idempotency-Key`. Spaces, control characters,
