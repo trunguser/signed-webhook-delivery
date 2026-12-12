@@ -111,11 +111,20 @@ class EventStore:
                     (event_id, body),
                 )
                 return "new"
-            stored_digest = connection.execute(
-                "SELECT body_sha256 FROM received_events WHERE event_id = ?",
+            stored = connection.execute(
+                """
+                SELECT received_events.body_sha256, processing_jobs.event_id
+                FROM received_events
+                LEFT JOIN processing_jobs USING (event_id)
+                WHERE received_events.event_id = ?
+                """,
                 (event_id,),
-            ).fetchone()[0]
-        return "duplicate" if stored_digest == digest else "conflict"
+            ).fetchone()
+            if stored[1] is None:
+                raise sqlite3.DatabaseError(
+                    "receipt is missing its processing job"
+                )
+        return "duplicate" if stored[0] == digest else "conflict"
 
     def claim_next(self, *, now: int, lease_seconds: int = 30):
         """Atomically lease one queued job or recover an expired lease."""
