@@ -103,6 +103,19 @@ class ProcessingQueueTests(unittest.TestCase):
         self.assertEqual(recovered.event_id, first.event_id)
         self.assertEqual(recovered.attempt_count, 2)
 
+    def test_claim_rejects_timestamps_outside_sqlite_integer_range(self):
+        self.store.record("evt-time-range", b'{}')
+        for now in (2**63 - 1, 2**63):
+            with self.subTest(now=now):
+                with self.assertRaisesRegex(ValueError, "SQLite integer range"):
+                    self.store.claim_next(now=now, lease_seconds=1)
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT state, attempt_count, lease_until "
+                "FROM processing_jobs WHERE event_id = 'evt-time-range'"
+            ).fetchone()
+        self.assertEqual(row, ("queued", 0, None))
+
     def test_recovered_claim_fences_stale_completion_and_failure(self):
         self.store.record("evt-fenced", b'{"id":"evt-fenced"}')
         stale = self.store.claim_next(now=100, lease_seconds=10)

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from event_identity import validate_event_id
-from sqlite_schema import ensure_component_schema
+from sqlite_schema import ensure_component_schema, sqlite_lease_deadline
 from webhook_signature import (
     sign_v1_request,
     validate_v1_key,
@@ -226,6 +226,7 @@ class DeliveryStore:
         return "duplicate" if row == (url, body, key_id) else "conflict"
 
     def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:
+        lease_until = sqlite_lease_deadline(now, lease_seconds)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -247,7 +248,7 @@ class DeliveryStore:
                     lease_until = ?, last_error = NULL
                 WHERE event_id = ?
                 """,
-                (now + lease_seconds, row[0]),
+                (lease_until, row[0]),
             )
         return Delivery(*row[:4], row[4] + 1)
 
