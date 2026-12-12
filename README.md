@@ -13,7 +13,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
 | Request framing | Single-value security headers and no transfer encoding | Ambiguous framing and duplicate authentication metadata are rejected before body processing |
-| JSON semantics | Required JSON media type, unique object keys, and finite standard values | A signed payload has one application-visible object interpretation |
+| JSON semantics | Required JSON media type, bounded nesting, unique object keys, and finite standard values | A signed payload has one application-visible object interpretation without unbounded parser depth |
 | Key rotation | Versioned signatures with authenticated key IDs | Old and new keys can overlap without trying every secret |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
@@ -104,7 +104,8 @@ identity contract, preventing an event from being accepted upstream and then
 becoming unrepresentable as an `Idempotency-Key`. Spaces, control characters,
 and Unicode are rejected before persistence. Duplicate keys at any nesting level
 and non-standard constants such as `NaN` or `Infinity` are rejected, even when
-the exact bytes carry a valid signature.
+the exact bytes carry a valid signature. JSON objects and arrays may nest at
+most 64 levels; bracket characters inside strings do not consume that budget.
 
 ```http
 POST /webhook HTTP/1.1
