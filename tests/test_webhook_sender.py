@@ -149,6 +149,42 @@ class WebhookSenderTests(unittest.TestCase):
             "new",
         )
 
+    def test_corrupt_stored_delivery_is_failed_before_transport(self):
+        cases = (
+            ("evt-corrupt-body", "body", "not-bytes"),
+            ("evt-corrupt-id", "event_id", "event id with spaces"),
+        )
+        for event_id, column, corrupt_value in cases:
+            with self.subTest(column=column):
+                self.enqueue(event_id)
+                with sqlite3.connect(self.database) as connection:
+                    connection.execute(
+                        f"UPDATE outbound_deliveries SET {column} = ? "
+                        "WHERE event_id = ?",
+                        (corrupt_value, event_id),
+                    )
+                stored_event_id = (
+                    corrupt_value if column == "event_id" else event_id
+                )
+                transport = FakeTransport([204])
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    transport,
+                    clock=lambda: 100,
+                )
+
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(transport.calls, [])
+                self.assertEqual(
+                    self.row("delivery", stored_event_id),
+                    ("failed", 1, 0, None, "InvalidStoredDelivery"),
+                )
+                self.assertEqual(
+                    self.row("attempts", stored_event_id),
+                    [(1, None, "InvalidStoredDelivery")],
+                )
+
     def test_delivery_worker_rejects_fractional_lease_duration(self):
         with self.assertRaises(ValueError):
             DeliveryWorker(
