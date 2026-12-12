@@ -11,6 +11,7 @@ def ensure_component_schema(
     version,
     required_columns,
     primary_keys,
+    foreign_keys=None,
 ):
     if (
         not isinstance(component, str)
@@ -19,6 +20,7 @@ def ensure_component_schema(
         or version < 1
     ):
         raise ValueError("invalid schema identity")
+    foreign_keys = foreign_keys or {}
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS component_schema_versions (
@@ -41,6 +43,17 @@ def ensure_component_schema(
         actual_primary_key = {row[1] for row in rows if row[5]}
         if actual_primary_key != set(primary_keys.get(table, ())):
             raise sqlite3.DatabaseError("database primary key is incompatible")
+        if table in foreign_keys:
+            actual_foreign_keys = {
+                (row[3], row[2], row[4])
+                for row in connection.execute(
+                    f'PRAGMA foreign_key_list("{table}")'
+                ).fetchall()
+            }
+            if actual_foreign_keys != set(foreign_keys[table]):
+                raise sqlite3.DatabaseError(
+                    "database foreign key is incompatible"
+                )
     stored = connection.execute(
         "SELECT version FROM component_schema_versions WHERE component = ?",
         (component,),

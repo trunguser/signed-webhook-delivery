@@ -68,6 +68,34 @@ class SchemaCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.DatabaseError, "primary key"):
             EventStore(self.database)
 
+    def test_receipt_store_rejects_missing_processing_job_foreign_key(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                """
+                CREATE TABLE received_events (
+                    event_id TEXT PRIMARY KEY,
+                    body_sha256 TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE processing_jobs (
+                    event_id TEXT PRIMARY KEY,
+                    body BLOB NOT NULL,
+                    state TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL,
+                    available_at INTEGER NOT NULL,
+                    lease_until INTEGER,
+                    last_error TEXT
+                )
+                """
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "foreign key"):
+            EventStore(self.database)
+
     def test_newer_component_version_fails_closed(self):
         EventStore(self.database)
         with sqlite3.connect(self.database) as connection:

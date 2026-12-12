@@ -395,11 +395,13 @@ If SQLite schema initialization fails while the handler is being created, applic
 
 Each SQLite component records its own schema version in
 `component_schema_versions`. On startup it checks every required table,
-column declaration, and primary key before registering or accepting that
-version. A compatible unversioned database is adopted as version 1; a partial
-schema, changed key, or unsupported component version fails closed. The receipt
-and outbound components can coexist in one file without sharing a single
-global version number. This is a compatibility gate, not a migration framework:
+column declaration, primary key, and required receipt-to-job foreign key before
+registering or accepting that version. A compatible unversioned database is
+adopted as version 1; a partial schema, changed key, missing relationship, or
+unsupported component version fails closed. Runtime foreign-key enforcement
+cannot restore a relationship that is absent from the schema. The receipt and
+outbound components can coexist in one file without sharing a single global
+version number. This is a compatibility gate, not a migration framework:
 a future schema change must provide an explicit, tested migration before its
 version is advanced.
 
