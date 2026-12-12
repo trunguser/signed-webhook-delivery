@@ -10,7 +10,12 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from webhook_receiver import MAX_BODY_BYTES, _clock_seconds, make_handler
+from webhook_receiver import (
+    MAX_BODY_BYTES,
+    _clock_seconds,
+    _is_json_content_type,
+    make_handler,
+)
 from webhook_signature import sign_request, sign_v1_request
 
 
@@ -257,6 +262,18 @@ class ReceiverTests(unittest.TestCase):
                 content_type='application/json; charset="UTF-8"',
             ),
             (200, b"accepted"),
+        )
+
+    def test_json_media_type_rejects_malformed_quoted_charset(self):
+        for content_type in (
+            'application/json; charset="utf-8',
+            'application/json; charset=utf-8"',
+            'application/json; charset=""utf-8""',
+        ):
+            with self.subTest(content_type=content_type):
+                self.assertFalse(_is_json_content_type(content_type))
+        self.assertTrue(
+            _is_json_content_type('application/json; charset="UTF-8"')
         )
 
     def test_duplicate_object_keys_and_constants_are_rejected(self):

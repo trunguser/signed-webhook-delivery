@@ -56,7 +56,17 @@ def _is_json_content_type(value):
     name, separator, parameter = parts[1].partition("=")
     if separator != "=" or name.strip().lower() != "charset":
         return False
-    return parameter.strip().strip('"').lower() == "utf-8"
+    parameter = parameter.strip()
+    if parameter.startswith('"') or parameter.endswith('"'):
+        if (
+            len(parameter) < 2
+            or parameter[0] != '"'
+            or parameter[-1] != '"'
+            or '"' in parameter[1:-1]
+        ):
+            return False
+        parameter = parameter[1:-1]
+    return parameter.lower() == "utf-8"
 
 
 def _content_length(value):
