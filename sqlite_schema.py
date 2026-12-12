@@ -3,6 +3,21 @@ import sqlite3
 
 
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+SQLITE_MAX_INTEGER = 2**63 - 1
+
+
+def sqlite_lease_deadline(now, lease_seconds):
+    if isinstance(now, bool) or not isinstance(now, int) or now < 0:
+        raise ValueError("now must be non-negative integer Unix seconds")
+    if (
+        isinstance(lease_seconds, bool)
+        or not isinstance(lease_seconds, int)
+        or lease_seconds < 1
+    ):
+        raise ValueError("lease_seconds must be a positive integer")
+    if now > SQLITE_MAX_INTEGER - lease_seconds:
+        raise ValueError("lease deadline exceeds SQLite integer range")
+    return now + lease_seconds
 
 
 def ensure_component_schema(

@@ -227,7 +227,9 @@ fencing generation. Completion, retry, and failure transitions must match the
 generation that obtained the lease. If an expired claim finishes after another
 worker has recovered the job, its state transition is rejected. The outbound
 delivery store applies the same rule and records an attempt only after ownership
-has been verified inside the transaction.
+has been verified inside the transaction. Both stores reject a lease whose clock
+or deadline cannot fit SQLite's signed 64-bit integer range before opening the
+claim transaction.
 
 Queued and retryable jobs retain their raw body because the worker still needs
 it. A successful or terminally failed transition replaces that body with an

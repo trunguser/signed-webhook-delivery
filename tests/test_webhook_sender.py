@@ -194,6 +194,17 @@ class WebhookSenderTests(unittest.TestCase):
                 lease_seconds=1.5,
             )
 
+    def test_claim_rejects_timestamps_outside_sqlite_integer_range(self):
+        self.enqueue()
+        for now in (2**63 - 1, 2**63):
+            with self.subTest(now=now):
+                with self.assertRaisesRegex(ValueError, "SQLite integer range"):
+                    self.store.claim_next(now, 1)
+        self.assertEqual(
+            self.row("delivery"),
+            ("queued", 0, 0, None, None),
+        )
+
     def test_delivery_worker_rejects_invalid_exchange_timeout(self):
         invalid_timeouts = (0, -1, True, float("nan"), float("inf"), "1")
         for timeout_seconds in invalid_timeouts:

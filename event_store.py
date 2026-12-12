@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from event_identity import validate_event_id
-from sqlite_schema import ensure_component_schema
+from sqlite_schema import ensure_component_schema, sqlite_lease_deadline
 
 
 @dataclass(frozen=True)
@@ -119,14 +119,7 @@ class EventStore:
 
     def claim_next(self, *, now: int, lease_seconds: int = 30):
         """Atomically lease one queued job or recover an expired lease."""
-        if isinstance(now, bool) or not isinstance(now, int):
-            raise ValueError("now must be integer Unix seconds")
-        if (
-            isinstance(lease_seconds, bool)
-            or not isinstance(lease_seconds, int)
-            or lease_seconds <= 0
-        ):
-            raise ValueError("lease_seconds must be a positive integer")
+        lease_until = sqlite_lease_deadline(now, lease_seconds)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -150,7 +143,7 @@ class EventStore:
                     lease_until = ?, last_error = NULL
                 WHERE event_id = ?
                 """,
-                (now + lease_seconds, event_id),
+                (lease_until, event_id),
             )
         return ProcessingJob(event_id, body, attempt_count + 1)
 
