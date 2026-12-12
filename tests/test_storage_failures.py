@@ -227,6 +227,21 @@ class StorageFailureTests(unittest.TestCase):
             self.request("evt-conflict", 2), (409, b"event id conflict")
         )
 
+    def test_missing_processing_job_returns_sanitized_503(self):
+        self.assertEqual(
+            self.request("evt-missing-processing-job"),
+            (200, b"accepted"),
+        )
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                "DELETE FROM processing_jobs WHERE event_id = ?",
+                ("evt-missing-processing-job",),
+            )
+
+        self.assert_sanitized_storage_error(
+            self.request("evt-missing-processing-job")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

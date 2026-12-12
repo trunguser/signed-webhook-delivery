@@ -39,6 +39,30 @@ class ProcessingQueueTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(count, 1)
 
+    def test_duplicate_fails_closed_when_its_processing_job_is_missing(self):
+        body = b'{"id":"evt-missing-job"}'
+        self.assertEqual(self.store.record("evt-missing-job", body), "new")
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                "DELETE FROM processing_jobs WHERE event_id = ?",
+                ("evt-missing-job",),
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "processing job"):
+            self.store.record("evt-missing-job", body)
+
+        with sqlite3.connect(self.database_path) as connection:
+            receipt = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                ("evt-missing-job",),
+            ).fetchone()
+            job = connection.execute(
+                "SELECT event_id FROM processing_jobs WHERE event_id = ?",
+                ("evt-missing-job",),
+            ).fetchone()
+        self.assertEqual(receipt, ("evt-missing-job",))
+        self.assertIsNone(job)
+
     def test_invalid_event_identity_is_rejected_before_persistence(self):
         invalid_ids = ("", "x" * 129, "event with space", "event\nline", "event-🙂")
         for event_id in invalid_ids:
