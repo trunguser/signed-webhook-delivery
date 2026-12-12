@@ -290,6 +290,39 @@ class ReceiverTests(unittest.TestCase):
                     (400, b"invalid JSON"),
                 )
 
+    def test_excessive_json_nesting_is_rejected_before_persistence(self):
+        body = (
+            b'{"id":"evt-deep-json","nested":'
+            + (b"[" * 64)
+            + b"0"
+            + (b"]" * 64)
+            + b"}"
+        )
+        self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
+        with sqlite3.connect(self.database_path) as connection:
+            receipt = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                ("evt-deep-json",),
+            ).fetchone()
+        self.assertIsNone(receipt)
+
+    def test_json_nesting_ignores_brackets_inside_strings(self):
+        body = json.dumps(
+            {"id": "evt-string-brackets", "value": "[{" * 100},
+            separators=(",", ":"),
+        ).encode()
+        self.assertEqual(self.signed_request(body), (200, b"accepted"))
+
+    def test_json_nesting_accepts_the_documented_limit(self):
+        body = (
+            b'{"id":"evt-json-depth-limit","nested":'
+            + (b"[" * 63)
+            + b"0"
+            + (b"]" * 63)
+            + b"}"
+        )
+        self.assertEqual(self.signed_request(body), (200, b"accepted"))
+
     def test_invalid_json_after_valid_signature(self):
         self.assertEqual(self.signed_request(b"not-json")[0], 400)
 

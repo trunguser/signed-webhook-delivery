@@ -14,6 +14,7 @@ from event_store import EventStore
 from webhook_signature import verify_request, verify_v1_request
 
 MAX_BODY_BYTES = 64 * 1024
+MAX_JSON_NESTING = 64
 DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
 DEFAULT_BODY_READ_TIMEOUT_SECONDS = 10
 
@@ -35,7 +36,37 @@ def _reject_nonstandard_constant(_value):
     raise InvalidJsonValue("non-standard JSON constant")
 
 
+def _validate_json_nesting(value):
+    if isinstance(value, str):
+        quote, backslash, openers, closers = '"', "\\", "[{", "]}"
+    elif isinstance(value, (bytes, bytearray)):
+        quote, backslash = ord('"'), ord("\\")
+        openers, closers = (ord("["), ord("{")), (ord("]"), ord("}"))
+    else:
+        return
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in value:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == backslash:
+                escaped = True
+            elif character == quote:
+                in_string = False
+        elif character == quote:
+            in_string = True
+        elif character in openers:
+            depth += 1
+            if depth > MAX_JSON_NESTING:
+                raise InvalidJsonValue("JSON nesting limit exceeded")
+        elif character in closers:
+            depth -= 1
+
+
 def _strict_json_loads(value):
+    _validate_json_nesting(value)
     return json.loads(
         value,
         object_pairs_hook=_object_without_duplicate_keys,
