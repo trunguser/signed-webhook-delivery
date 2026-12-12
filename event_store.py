@@ -83,6 +83,11 @@ class EventStore:
                     "received_events": {"event_id"},
                     "processing_jobs": {"event_id"},
                 },
+                {
+                    "processing_jobs": {
+                        ("event_id", "received_events", "event_id")
+                    }
+                },
             )
             connection.execute(
                 """
