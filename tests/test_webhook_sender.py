@@ -292,6 +292,41 @@ class WebhookSenderTests(unittest.TestCase):
                     ("queued", 0, 0, None, None),
                 )
 
+    def test_unsignable_start_clock_is_rejected_before_claim(self):
+        self.enqueue("evt-clock-protocol-range")
+        transport = FakeTransport([204])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            clock=lambda: 10**12,
+        )
+
+        with self.assertRaisesRegex(ValueError, "clock"):
+            worker.run_once()
+
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(
+            self.row("delivery", "evt-clock-protocol-range"),
+            ("queued", 0, 0, None, None),
+        )
+
+    def test_largest_signable_clock_value_is_accepted(self):
+        self.enqueue("evt-clock-protocol-boundary")
+        transport = FakeTransport([204])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            clock=lambda: 10**12 - 1,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.SUCCEEDED)
+        self.assertEqual(
+            transport.calls[0][2]["X-Webhook-Timestamp"],
+            str(10**12 - 1),
+        )
+
     def test_exchange_clock_failure_does_not_strand_delivery_lease(self):
         def raise_clock_error():
             raise RuntimeError("monotonic clock unavailable")

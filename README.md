@@ -85,6 +85,11 @@ returns generic `503 service unavailable` without recording a receipt. A retry
 can be accepted after the clock recovers. Boolean, negative, non-numeric, and
 non-finite samples are not interpreted as Unix seconds.
 
+The outbound worker also rejects a clock value that cannot fit the signature
+protocol's 12-digit timestamp grammar before claiming a delivery lease. This
+prevents an unsignable time sample from leaving queued work temporarily stranded
+as `delivering`.
+
 The declared body must arrive within one absolute ten-second window by
 default. Each bounded read uses only the remaining budget, so sending one byte
 at a time cannot restart the timeout. An expired body read returns generic

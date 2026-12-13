@@ -9,6 +9,7 @@ SIGNATURE_PATTERN = re.compile(r"sha256=[0-9a-f]{64}\Z")
 TIMESTAMP_PATTERN = re.compile(r"[0-9]{1,12}\Z")
 KEY_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 PROTOCOL_VERSION = "v1"
+MAX_TIMESTAMP_SECONDS = 10**12 - 1
 
 
 def _validate_secret(secret: bytes) -> None:
