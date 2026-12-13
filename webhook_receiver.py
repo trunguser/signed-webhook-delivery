@@ -66,6 +66,8 @@ def _validate_json_nesting(value):
 
 
 def _strict_json_loads(value):
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8")
     _validate_json_nesting(value)
     return json.loads(
         value,
