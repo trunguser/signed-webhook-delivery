@@ -326,6 +326,25 @@ class ReceiverTests(unittest.TestCase):
     def test_invalid_json_after_valid_signature(self):
         self.assertEqual(self.signed_request(b"not-json")[0], 400)
 
+    def test_json_body_must_be_strict_utf8(self):
+        encoded_bodies = (
+            json.dumps({"id": "evt-utf16"}).encode("utf-16"),
+            json.dumps({"id": "evt-utf32"}).encode("utf-32"),
+            json.dumps({"id": "evt-utf8-bom"}).encode("utf-8-sig"),
+        )
+        for body in encoded_bodies:
+            with self.subTest(prefix=body[:4]):
+                self.assertEqual(
+                    self.signed_request(body),
+                    (400, b"invalid JSON"),
+                )
+        with sqlite3.connect(self.database_path) as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM received_events "
+                "WHERE event_id IN ('evt-utf16', 'evt-utf32', 'evt-utf8-bom')"
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
     def test_oversized_body(self):
         body = b"x" * (MAX_BODY_BYTES + 1)
         timestamp = int(time.time())

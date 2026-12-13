@@ -13,7 +13,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | --- | --- | --- |
 | Request authenticity | HMAC-SHA256 over timestamp plus raw body | Modified bodies, timestamps, and incorrect secrets are rejected |
 | Request framing | Single-value security headers and no transfer encoding | Ambiguous framing and duplicate authentication metadata are rejected before body processing |
-| JSON semantics | Required JSON media type, bounded nesting, unique object keys, and finite standard values | A signed payload has one application-visible object interpretation without unbounded parser depth |
+| JSON semantics | Strict UTF-8 decoding, bounded nesting, unique object keys, and finite standard values | A signed payload has one application-visible object interpretation without encoding ambiguity or unbounded parser depth |
 | Key rotation | Versioned signatures with authenticated key IDs | Old and new keys can overlap without trying every secret |
 | Timing-safe comparison | `hmac.compare_digest` | Signature comparison avoids ordinary equality checks |
 | Idempotent delivery | Authenticated event ID plus body digest | Exact retries are acknowledged as duplicates while their ID is retained |
@@ -99,6 +99,8 @@ The media type may include only a UTF-8 charset parameter. The object must conta
 a non-empty string `id` of at most 128 characters using the HTTP token alphabet.
 The charset may be written as `utf-8` or exactly quoted as `"utf-8"`; malformed
 or unmatched quoting is rejected instead of being normalized.
+After signature verification, the exact body bytes must decode as strict UTF-8.
+UTF-16, UTF-32, and byte-order marks are rejected rather than auto-detected.
 The receiver, durable receipt store, and outbound delivery queue apply this same
 identity contract, preventing an event from being accepted upstream and then
 becoming unrepresentable as an `Idempotency-Key`. Spaces, control characters,
