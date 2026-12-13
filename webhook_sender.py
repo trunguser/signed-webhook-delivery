@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from event_identity import validate_event_id
 from sqlite_schema import ensure_component_schema, sqlite_lease_deadline
 from webhook_signature import (
+    MAX_TIMESTAMP_SECONDS,
     sign_v1_request,
     validate_v1_key,
     validate_v1_key_id,
@@ -583,8 +584,11 @@ class DeliveryWorker:
             or not isinstance(value, (int, float))
             or not math.isfinite(value)
             or value < 0
+            or value > MAX_TIMESTAMP_SECONDS
         ):
-            raise ValueError("clock must return non-negative finite Unix seconds")
+            raise ValueError(
+                "clock must return signable non-negative finite Unix seconds"
+            )
         return int(value)
 
     def _completion_time(self, delivery, started_at):
