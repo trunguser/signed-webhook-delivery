@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from event_store import EventStore
+from sqlite_schema import SQLITE_MAX_INTEGER
 from webhook_worker import RetryPolicy, RunResult, WebhookWorker
 
 
@@ -159,6 +160,60 @@ class WebhookWorkerTests(unittest.TestCase):
                     self.job_row(event_id),
                     ("failed", 1, 0, None, "RetrySchedulingError"),
                 )
+
+    def test_retry_timestamp_overflow_does_not_strand_processing_lease(self):
+        self.add_job()
+
+        def fail(_job):
+            raise ConnectionError("handler failed")
+
+        now = SQLITE_MAX_INTEGER - 30
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=31,
+                max_delay_seconds=31,
+                jitter_ratio=0,
+            ),
+            lease_seconds=30,
+            clock=lambda: now,
+            random_source=lambda: 0.5,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.job_row(),
+            ("failed", 1, 0, None, "RetrySchedulingError"),
+        )
+
+    def test_retry_timestamp_accepts_sqlite_integer_boundary(self):
+        self.add_job()
+
+        def fail(_job):
+            raise ConnectionError("handler failed")
+
+        now = SQLITE_MAX_INTEGER - 31
+        worker = WebhookWorker(
+            self.store,
+            fail,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=31,
+                max_delay_seconds=31,
+                jitter_ratio=0,
+            ),
+            lease_seconds=30,
+            clock=lambda: now,
+            random_source=lambda: 0.5,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.job_row(),
+            ("queued", 1, SQLITE_MAX_INTEGER, None, "ConnectionError"),
+        )
 
     def test_terminal_failure_after_attempt_budget(self):
         self.add_job()

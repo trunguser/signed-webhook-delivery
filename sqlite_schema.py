@@ -20,6 +20,20 @@ def sqlite_lease_deadline(now, lease_seconds):
     return now + lease_seconds
 
 
+def sqlite_retry_timestamp(now, delay_seconds):
+    if isinstance(now, bool) or not isinstance(now, int) or now < 0:
+        raise ValueError("now must be non-negative integer Unix seconds")
+    if (
+        isinstance(delay_seconds, bool)
+        or not isinstance(delay_seconds, int)
+        or delay_seconds < 1
+    ):
+        raise ValueError("retry delay must be a positive integer")
+    if now > SQLITE_MAX_INTEGER - delay_seconds:
+        raise ValueError("retry timestamp exceeds SQLite integer range")
+    return now + delay_seconds
+
+
 def ensure_component_schema(
     connection,
     component,

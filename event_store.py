@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from event_identity import validate_event_id
-from sqlite_schema import ensure_component_schema, sqlite_lease_deadline
+from sqlite_schema import (
+    SQLITE_MAX_INTEGER,
+    ensure_component_schema,
+    sqlite_lease_deadline,
+)
 
 
 @dataclass(frozen=True)
@@ -178,9 +182,12 @@ class EventStore:
         if not isinstance(error, str) or not error:
             raise ValueError("error must be a non-empty string")
         if retry_at is not None and (
-            isinstance(retry_at, bool) or not isinstance(retry_at, int)
+            isinstance(retry_at, bool)
+            or not isinstance(retry_at, int)
+            or retry_at < 0
+            or retry_at > SQLITE_MAX_INTEGER
         ):
-            raise ValueError("retry_at must be integer Unix seconds")
+            raise ValueError("retry_at must fit a non-negative SQLite integer")
         state = "queued" if retry_at is not None else "failed"
         available_at = retry_at if retry_at is not None else 0
         with closing(self._connect()) as connection, connection:

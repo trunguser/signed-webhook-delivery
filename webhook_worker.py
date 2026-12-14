@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+from sqlite_schema import sqlite_retry_timestamp
+
 
 class RunResult(Enum):
     IDLE = "idle"
@@ -135,14 +137,15 @@ class WebhookWorker:
                 delay = retry_delay_seconds(
                     self.retry_policy, job.attempt_count, self.random_source
                 )
-            except RetrySchedulingError:
+                retry_at = sqlite_retry_timestamp(completed_at, delay)
+            except (RetrySchedulingError, ValueError):
                 if not self.store.fail(job, "RetrySchedulingError"):
                     raise RuntimeError(
                         "job lease was lost while recording retry scheduling failure"
                     )
                 return RunResult.FAILED
             if not self.store.fail(
-                job, error_code, retry_at=completed_at + delay
+                job, error_code, retry_at=retry_at
             ):
                 raise RuntimeError("job lease was lost while scheduling retry")
             return RunResult.RETRY_SCHEDULED
