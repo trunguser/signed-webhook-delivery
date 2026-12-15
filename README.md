@@ -318,6 +318,11 @@ The final jittered delay is bounded from one second through
 hot retry loop and ensures positive jitter cannot exceed the operator's stated
 maximum backoff.
 
+The resulting retry timestamp must also fit SQLite's signed 64-bit integer
+range. The exact maximum remains schedulable; a delay that would cross it is
+converted to terminal `RetrySchedulingError` before persistence so the job does
+not remain stuck under its processing lease.
+
 Handler exception messages are not persisted because they can contain payloads,
 tokens, or upstream details. Only the exception class name is stored as a
 bounded diagnostic code. Storage transition failures are raised to the caller
