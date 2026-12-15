@@ -14,6 +14,7 @@ from webhook_sender import (
     DeadlineSocket,
     DeadlineSocketIO,
     DestinationPolicy,
+    DestinationPolicyError,
     DestinationResolutionError,
     DeliveryStore,
     DeliveryWorker,
@@ -110,6 +111,7 @@ class WebhookSenderTests(unittest.TestCase):
             ("event-🙂", "https://example.test/webhook", b"{}", "primary"),
             ("evt-url-type", 123, b"{}", "primary"),
             ("evt-url-space", " https://example.test/webhook", b"{}", "primary"),
+            ("evt-url-malformed", "https://[::1", b"{}", "primary"),
             ("evt-body-type", "https://example.test/webhook", "{}", "primary"),
             (
                 "evt-body-size",
@@ -441,6 +443,13 @@ class WebhookSenderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not allowlisted"):
             policy.validate("https://example.test/webhook")
 
+    def test_destination_policy_normalizes_malformed_url(self):
+        policy = DestinationPolicy({"https://example.test"})
+        with self.assertRaisesRegex(
+            DestinationPolicyError, "malformed"
+        ):
+            policy.validate("https://[::1")
+
     def test_destination_policy_allows_paths_on_an_exact_origin(self):
         policy = DestinationPolicy({"https://example.test"})
         parsed = policy.validate("https://example.test/webhook?source=queue")
@@ -572,6 +581,30 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(
             self.row("attempts"),
             [(1, None, "DestinationPolicyError")],
+        )
+
+    def test_malformed_destination_does_not_strand_delivery_lease(self):
+        self.enqueue("evt-malformed-url")
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                "UPDATE outbound_deliveries SET url = ? WHERE event_id = ?",
+                ("https://[::1", "evt-malformed-url"),
+            )
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            HttpTransport({"https://example.test"}),
+            clock=lambda: 100,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.row("delivery", "evt-malformed-url"),
+            ("failed", 1, 0, None, "InvalidStoredDelivery"),
+        )
+        self.assertEqual(
+            self.row("attempts", "evt-malformed-url"),
+            [(1, None, "InvalidStoredDelivery")],
         )
 
     def test_transport_rejects_empty_and_malformed_resolution(self):
