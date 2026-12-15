@@ -133,6 +133,10 @@ def _validate_delivery_record(event_id, url, body, key_id):
     validate_event_id(event_id)
     if not isinstance(url, str) or not url or url != url.strip():
         raise ValueError("delivery URL must be a non-empty trimmed string")
+    try:
+        urlsplit(url)
+    except ValueError as error:
+        raise ValueError("delivery URL is malformed") from error
     if not isinstance(body, bytes) or len(body) > MAX_DELIVERY_BODY_BYTES:
         raise ValueError("delivery body must be bytes no larger than 64 KiB")
     validate_v1_key_id(key_id)
@@ -306,7 +310,7 @@ class DestinationPolicy:
             raise DestinationPolicyError(
                 "delivery URL must be a non-empty trimmed string"
             )
-        parsed = urlsplit(url)
+        parsed = self._parse(url)
         schemes = {"https", "http"} if self.allow_http else {"https"}
         if parsed.scheme not in schemes or not parsed.hostname:
             raise DestinationPolicyError(
@@ -330,9 +334,18 @@ class DestinationPolicy:
         default_port = 443 if parsed.scheme == "https" else 80
         return parsed.scheme, parsed.hostname.lower(), port or default_port
 
+    @staticmethod
+    def _parse(url: str):
+        try:
+            return urlsplit(url)
+        except ValueError as error:
+            raise DestinationPolicyError(
+                "delivery URL is malformed"
+            ) from error
+
     def validate(self, url: str):
-        parsed = urlsplit(url)
         origin = self._origin(url)
+        parsed = self._parse(url)
         if origin not in self.allowed_origins:
             raise DestinationPolicyError(
                 "delivery destination is not allowlisted"
