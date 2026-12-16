@@ -920,6 +920,36 @@ class WebhookSenderTests(unittest.TestCase):
         )
         self.assertEqual(self.row("attempts"), [(2, 204, None)])
 
+    def test_attempt_history_collision_is_failed_before_transport(self):
+        self.enqueue()
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                """
+                INSERT INTO delivery_attempts
+                    (event_id, attempt_number, attempted_at, error_code)
+                VALUES (?, ?, ?, ?)
+                """,
+                ("evt-1", 1, 50, "PreexistingHistory"),
+            )
+        transport = FakeTransport([204])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            clock=lambda: 100,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(
+            self.row("delivery"),
+            ("failed", 0, 0, None, "InvalidAttemptHistory"),
+        )
+        self.assertEqual(
+            self.row("attempts"),
+            [(1, None, "PreexistingHistory")],
+        )
+
     def test_timeout_is_redacted_and_stops_after_budget(self):
         self.enqueue()
         first, _ = self.worker([TimeoutError("private endpoint")], now=100)

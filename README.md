@@ -240,7 +240,10 @@ fencing generation. Completion, retry, and failure transitions must match the
 generation that obtained the lease. If an expired claim finishes after another
 worker has recovered the job, its state transition is rejected. The outbound
 delivery store applies the same rule and records an attempt only after ownership
-has been verified inside the transaction. Both stores reject a lease whose clock
+has been verified inside the transaction. If the next outbound attempt number
+already exists in audit history, the store terminalizes the delivery as
+`InvalidAttemptHistory` before transport instead of risking an unrecorded or
+repeated send. Both stores reject a lease whose clock
 or deadline cannot fit SQLite's signed 64-bit integer range before opening the
 claim transaction.
 
