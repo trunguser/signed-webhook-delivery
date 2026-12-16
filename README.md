@@ -393,7 +393,9 @@ The connection is opened against the validated numeric address rather than
 resolving the hostname a second time. If the first approved address is
 unavailable, the transport tries the remaining approved addresses in resolver
 order. For HTTPS, certificate verification and SNI retain the original hostname;
-HTTP Host semantics are also based on that hostname.
+HTTP Host semantics are also based on that hostname. Direct HTTPS delivery also
+tries the next validated address when a TLS handshake fails, closes the failed
+raw socket, and keeps every attempt inside the same absolute timeout budget.
 
 This closes the resolver-to-connect check-to-use interval inside this process,
 but it does not replace network-layer egress policy. A compromised resolver can
@@ -492,7 +494,8 @@ explicit local HTTP opt-in. Resolution tests cover global IPv4 and IPv6 answers,
 mixed-answer rejection, transient resolver retry, terminal policy rejection,
 and explicit non-global opt-in.
 Connection tests prove numeric-address pinning, ordered failover, preservation
-of the original TLS identity, and transport use of the validated address set.
+of the original TLS identity, TLS-handshake failover, and transport use of the
+validated address set.
 Failover shares one monotonic connection-time budget: later addresses receive
 only the remaining time, and no additional address is attempted after that
 budget is exhausted. The same deadline is carried through TLS setup, request

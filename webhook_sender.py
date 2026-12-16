@@ -422,16 +422,49 @@ class PinnedHTTPConnection(PinnedConnectionMixin, http.client.HTTPConnection):
 
 
 class PinnedHTTPSConnection(PinnedConnectionMixin, http.client.HTTPSConnection):
+    def _connect_tls_pinned(self):
+        last_error = None
+        for address in self.pinned_addresses:
+            raw_socket = None
+            try:
+                attempt_timeout = self.exchange_deadline.remaining(self.timeout)
+                raw_socket = self.connector(
+                    (address, self.port),
+                    attempt_timeout,
+                    self.source_address,
+                )
+                raw_socket.settimeout(
+                    self.exchange_deadline.remaining(self.timeout)
+                )
+                tls_socket = self._context.wrap_socket(
+                    raw_socket,
+                    server_hostname=self.host,
+                )
+                self.sock = DeadlineSocket(
+                    tls_socket, self.exchange_deadline
+                )
+                return
+            except OSError as error:
+                last_error = error
+                if raw_socket is not None:
+                    try:
+                        raw_socket.close()
+                    except OSError:
+                        pass
+        if last_error is None:
+            raise OSError("no validated delivery addresses")
+        raise last_error
+
     def connect(self):
+        if not self._tunnel_host:
+            self._connect_tls_pinned()
+            return
         self._connect_pinned()
         self.sock.settimeout(self.exchange_deadline.remaining(self.timeout))
-        if self._tunnel_host:
-            self.sock = DeadlineSocket(self.sock, self.exchange_deadline)
-            self._tunnel()
-            server_hostname = self._tunnel_host
-            self.sock = self.sock.sock
-        else:
-            server_hostname = self.host
+        self.sock = DeadlineSocket(self.sock, self.exchange_deadline)
+        self._tunnel()
+        server_hostname = self._tunnel_host
+        self.sock = self.sock.sock
         self.sock = self._context.wrap_socket(
             self.sock,
             server_hostname=server_hostname,
