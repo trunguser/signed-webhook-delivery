@@ -692,6 +692,75 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertIs(connection.sock.sock, tls_socket)
         self.assertEqual(calls, [(raw_socket, "hooks.example.test")])
 
+    def test_pinned_https_fails_over_after_tls_handshake_error(self):
+        class RawSocket:
+            def __init__(self, address):
+                self.address = address
+                self.closed = False
+
+            def settimeout(self, timeout):
+                self.timeout = timeout
+
+            def close(self):
+                self.closed = True
+
+        raw_sockets = []
+        tls_socket = object()
+        connector_calls = []
+        tls_calls = []
+        clock_values = iter((100, 100, 100.5, 101, 101.5))
+
+        def connector(address, timeout, source_address):
+            connector_calls.append((address, timeout, source_address))
+            raw_socket = RawSocket(address[0])
+            raw_sockets.append(raw_socket)
+            return raw_socket
+
+        class Context:
+            verify_mode = ssl.CERT_REQUIRED
+            check_hostname = True
+            post_handshake_auth = None
+
+            def wrap_socket(self, sock, *, server_hostname):
+                tls_calls.append((sock.address, server_hostname))
+                if sock.address == "93.184.216.34":
+                    raise ssl.SSLError("first TLS endpoint unavailable")
+                return tls_socket
+
+        connection = PinnedHTTPSConnection(
+            "hooks.example.test",
+            443,
+            ("93.184.216.34", "93.184.216.35"),
+            timeout=2,
+            connector=connector,
+            context=Context(),
+            monotonic_clock=lambda: next(clock_values),
+        )
+
+        connection.connect()
+
+        self.assertIs(connection.sock.sock, tls_socket)
+        self.assertEqual(
+            connector_calls,
+            [
+                (("93.184.216.34", 443), 2, None),
+                (("93.184.216.35", 443), 1, None),
+            ],
+        )
+        self.assertEqual(
+            tls_calls,
+            [
+                ("93.184.216.34", "hooks.example.test"),
+                ("93.184.216.35", "hooks.example.test"),
+            ],
+        )
+        self.assertEqual(
+            [raw_socket.timeout for raw_socket in raw_sockets],
+            [1.5, 0.5],
+        )
+        self.assertTrue(raw_sockets[0].closed)
+        self.assertFalse(raw_sockets[1].closed)
+
     def test_pinned_failover_shares_one_connection_timeout_budget(self):
         calls = []
         clock_values = iter((100, 100, 103, 105))
