@@ -44,6 +44,10 @@ class ExchangeClockError(OSError):
     pass
 
 
+class InvalidAttemptHistoryError(RuntimeError):
+    pass
+
+
 class ExchangeDeadline:
     def __init__(self, timeout, clock=time.monotonic):
         self.clock = clock
@@ -232,6 +236,7 @@ class DeliveryStore:
 
     def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:
         lease_until = sqlite_lease_deadline(now, lease_seconds)
+        history_collision = False
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -246,14 +251,38 @@ class DeliveryStore:
             ).fetchone()
             if row is None:
                 return None
-            connection.execute(
+            attempt_number = row[4] + 1
+            history_collision = connection.execute(
                 """
-                UPDATE outbound_deliveries
-                SET state = 'delivering', attempt_count = attempt_count + 1,
-                    lease_until = ?, last_error = NULL
-                WHERE event_id = ?
+                SELECT 1 FROM delivery_attempts
+                WHERE event_id = ? AND attempt_number = ?
                 """,
-                (lease_until, row[0]),
+                (row[0], attempt_number),
+            ).fetchone() is not None
+            if history_collision:
+                connection.execute(
+                    """
+                    UPDATE outbound_deliveries
+                    SET state = 'failed', available_at = 0,
+                        lease_until = NULL, last_status = NULL,
+                        last_error = 'InvalidAttemptHistory'
+                    WHERE event_id = ?
+                    """,
+                    (row[0],),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE outbound_deliveries
+                    SET state = 'delivering', attempt_count = attempt_count + 1,
+                        lease_until = ?, last_error = NULL
+                    WHERE event_id = ?
+                    """,
+                    (lease_until, row[0]),
+                )
+        if history_collision:
+            raise InvalidAttemptHistoryError(
+                "next delivery attempt already has history"
             )
         return Delivery(*row[:4], row[4] + 1)
 
@@ -519,7 +548,10 @@ class DeliveryWorker:
 
     def run_once(self) -> RunResult:
         now = self._clock_seconds()
-        delivery = self.store.claim_next(now, self.lease_seconds)
+        try:
+            delivery = self.store.claim_next(now, self.lease_seconds)
+        except InvalidAttemptHistoryError:
+            return RunResult.FAILED
         if delivery is None:
             return RunResult.IDLE
         try:
