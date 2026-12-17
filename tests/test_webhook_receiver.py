@@ -166,6 +166,7 @@ class ReceiverTests(unittest.TestCase):
         signature = sign_request(self.secret, body, timestamp)
         base = [
             ("Host", "127.0.0.1"),
+            ("Content-Encoding", "identity"),
             ("Content-Length", str(len(body))),
             ("Content-Type", "application/json"),
             ("X-Webhook-Timestamp", str(timestamp)),
@@ -173,6 +174,7 @@ class ReceiverTests(unittest.TestCase):
         ]
         cases = {
             "content-length": [("Content-Length", str(len(body)))],
+            "content-encoding": [("Content-Encoding", "identity")],
             "host": [("Host", "127.0.0.1")],
             "timestamp": [("X-Webhook-Timestamp", str(timestamp))],
             "signature": [("X-Hub-Signature-256", signature)],
@@ -198,6 +200,46 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(
             self.request_with_raw_headers(body, headers),
             (400, b"ambiguous request"),
+        )
+
+    def test_unsupported_content_encoding_is_rejected_before_persistence(self):
+        body = b'{"id":"evt-content-encoding"}'
+        timestamp = int(time.time())
+        headers = [
+            ("Host", "127.0.0.1"),
+            ("Content-Length", str(len(body))),
+            ("Content-Type", "application/json"),
+            ("Content-Encoding", "gzip"),
+            ("X-Webhook-Timestamp", str(timestamp)),
+            ("X-Hub-Signature-256", sign_request(self.secret, body, timestamp)),
+        ]
+
+        self.assertEqual(
+            self.request_with_raw_headers(body, headers),
+            (415, b"unsupported content encoding"),
+        )
+        with sqlite3.connect(self.database_path) as connection:
+            stored = connection.execute(
+                "SELECT 1 FROM received_events WHERE event_id = ?",
+                ("evt-content-encoding",),
+            ).fetchone()
+        self.assertIsNone(stored)
+
+    def test_identity_content_encoding_is_accepted(self):
+        body = b'{"id":"evt-identity-content-encoding"}'
+        timestamp = int(time.time())
+        headers = [
+            ("Host", "127.0.0.1"),
+            ("Content-Length", str(len(body))),
+            ("Content-Type", "application/json"),
+            ("Content-Encoding", "identity"),
+            ("X-Webhook-Timestamp", str(timestamp)),
+            ("X-Hub-Signature-256", sign_request(self.secret, body, timestamp)),
+        ]
+
+        self.assertEqual(
+            self.request_with_raw_headers(body, headers),
+            (200, b"accepted"),
         )
 
     def test_content_length_requires_ascii_decimal_grammar(self):

@@ -65,10 +65,13 @@ trusted routing metadata. It requires `X-Webhook-Version`,
 `X-Webhook-Key-Id`, and `X-Webhook-Timestamp`, and rejects requests more than
 300 seconds away from its clock by default. Before reading the body, the
 receiver requires a single value for `Host`, `Content-Length`, and every
-authentication header, and rejects `Transfer-Encoding`. This keeps the
-application from choosing one interpretation of duplicated authentication or
-framing metadata while another HTTP component chooses another. Unknown key IDs and invalid
-signatures share the same generic `401` response. The body remains bytes until
+authentication header, and rejects `Transfer-Encoding`. `Content-Encoding`
+must be absent or the single value `identity`; encoded request bodies are not
+decoded by this receiver and are rejected before reading or persistence. This
+keeps the application from choosing one interpretation of duplicated
+authentication or framing metadata while another HTTP component chooses
+another. Unknown key IDs and invalid signatures share the same generic `401`
+response. The body remains bytes until
 verification succeeds; parsing JSON first could change whitespace, encoding,
 or field order.
 
@@ -138,7 +141,7 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `408` | `request timeout` | The complete declared body did not arrive within the read deadline |
 | `409` | `event id conflict` | Event ID was previously used with different content |
 | `413` | `payload too large` | Body exceeds 64 KiB |
-| `415` | `unsupported media type` | Missing or unsupported JSON media type or parameters |
+| `415` | `unsupported media type` / `unsupported content encoding` | Missing or unsupported JSON media type, parameters, or body encoding |
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
 
 `GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
