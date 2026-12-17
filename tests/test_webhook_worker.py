@@ -46,6 +46,23 @@ class WebhookWorkerTests(unittest.TestCase):
         self.assertEqual((handled[0].event_id, handled[0].body), ("evt-1", body))
         self.assertEqual(self.job_row(), ("succeeded", 1, 0, None, None))
 
+    def test_corrupt_stored_body_is_failed_before_handler(self):
+        self.add_job()
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                "UPDATE processing_jobs SET body = ? WHERE event_id = ?",
+                ("not-bytes", "evt-1"),
+            )
+        handled = []
+        worker = WebhookWorker(self.store, handled.append, clock=lambda: 100)
+
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(handled, [])
+        self.assertEqual(
+            self.job_row(),
+            ("failed", 1, 0, None, "InvalidStoredJob"),
+        )
+
     def test_failure_schedules_exponential_retry_with_jitter(self):
         self.add_job()
 

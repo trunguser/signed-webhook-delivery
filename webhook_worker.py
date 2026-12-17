@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+from event_identity import validate_event_id
 from sqlite_schema import sqlite_retry_timestamp
 
 
@@ -18,6 +19,18 @@ class RunResult(Enum):
 
 class RetrySchedulingError(Exception):
     pass
+
+
+def _validate_processing_job(job) -> None:
+    validate_event_id(job.event_id)
+    if not isinstance(job.body, bytes):
+        raise ValueError("processing job body must be bytes")
+    if (
+        isinstance(job.attempt_count, bool)
+        or not isinstance(job.attempt_count, int)
+        or job.attempt_count < 1
+    ):
+        raise ValueError("processing job attempt count must be positive")
 
 
 def retry_delay_seconds(retry_policy, attempt_count, random_source) -> int:
@@ -122,6 +135,14 @@ class WebhookWorker:
         job = self.store.claim_next(now=now, lease_seconds=self.lease_seconds)
         if job is None:
             return RunResult.IDLE
+        try:
+            _validate_processing_job(job)
+        except (AttributeError, TypeError, ValueError):
+            if not self.store.fail(job, "InvalidStoredJob"):
+                raise RuntimeError(
+                    "job lease was lost while rejecting invalid stored data"
+                )
+            return RunResult.FAILED
         try:
             self.handler(job)
         except Exception as error:  # The job boundary converts handler failure to state.
