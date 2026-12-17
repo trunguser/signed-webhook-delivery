@@ -102,6 +102,12 @@ def _is_json_content_type(value):
     return parameter.lower() == "utf-8"
 
 
+def _is_identity_content_encoding(value):
+    return value is None or (
+        isinstance(value, str) and value.strip().lower() == "identity"
+    )
+
+
 def _content_length(value):
     if (
         not isinstance(value, str)
@@ -238,6 +244,7 @@ def make_handler(
 
         def _request_headers(self):
             names = (
+                "Content-Encoding",
                 "Content-Length",
                 "Content-Type",
                 "Host",
@@ -263,6 +270,9 @@ def make_handler(
             headers = self._request_headers()
             if headers is None:
                 self._reply(400, b"ambiguous request")
+                return
+            if not _is_identity_content_encoding(headers["Content-Encoding"]):
+                self._reply(415, b"unsupported content encoding")
                 return
             if not _is_json_content_type(headers["Content-Type"]):
                 self._reply(415, b"unsupported media type")
