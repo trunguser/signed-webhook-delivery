@@ -170,6 +170,12 @@ application handler, and persists completion, bounded retry, or terminal
 failure. A deployment-specific service loop and business handler remain outside
 the core.
 
+The worker treats claimed SQLite content as untrusted. Before invoking the
+application handler, it revalidates the event identity, byte body, and positive
+integer claim generation. Invalid stored data is terminalized as
+`InvalidStoredJob`, its body is discarded, and no application side effect is
+attempted.
+
 ## Container runtime
 
 Build the receiver image:
