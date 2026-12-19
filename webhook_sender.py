@@ -209,6 +209,21 @@ class DeliveryStore:
                     "outbound_deliveries": {"event_id"},
                     "delivery_attempts": {"event_id", "attempt_number"},
                 },
+                not_null_columns={
+                    "outbound_deliveries": {
+                        "url",
+                        "body",
+                        "key_id",
+                        "state",
+                        "attempt_count",
+                        "available_at",
+                    },
+                    "delivery_attempts": {
+                        "event_id",
+                        "attempt_number",
+                        "attempted_at",
+                    },
+                },
             )
 
     def _connect(self):

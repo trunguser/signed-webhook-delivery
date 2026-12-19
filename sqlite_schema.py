@@ -41,6 +41,8 @@ def ensure_component_schema(
     required_columns,
     primary_keys,
     foreign_keys=None,
+    *,
+    not_null_columns,
 ):
     if (
         not isinstance(component, str)
@@ -72,6 +74,11 @@ def ensure_component_schema(
         actual_primary_key = {row[1] for row in rows if row[5]}
         if actual_primary_key != set(primary_keys.get(table, ())):
             raise sqlite3.DatabaseError("database primary key is incompatible")
+        actual_not_null = {row[1] for row in rows if row[3]}
+        if actual_not_null != set(not_null_columns.get(table, ())):
+            raise sqlite3.DatabaseError(
+                "database column nullability is incompatible"
+            )
         if table in foreign_keys:
             actual_foreign_keys = {
                 (row[3], row[2], row[4])

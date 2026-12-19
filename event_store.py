@@ -92,6 +92,15 @@ class EventStore:
                         ("event_id", "received_events", "event_id")
                     }
                 },
+                not_null_columns={
+                    "received_events": {"body_sha256", "received_at"},
+                    "processing_jobs": {
+                        "body",
+                        "state",
+                        "attempt_count",
+                        "available_at",
+                    },
+                },
             )
             connection.execute(
                 """
