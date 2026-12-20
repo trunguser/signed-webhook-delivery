@@ -507,15 +507,15 @@ and explicit non-global opt-in.
 Connection tests prove numeric-address pinning, ordered failover, preservation
 of the original TLS identity, TLS-handshake failover, and transport use of the
 validated address set.
-Failover shares one monotonic connection-time budget: later addresses receive
-only the remaining time, and no additional address is attempted after that
-budget is exhausted. The same deadline is carried through TLS setup, request
-writes, response headers, and the bounded response-body read. Every blocking
-read and write receives only the remaining time, so incremental progress cannot
-restart the timeout. An unavailable or invalid monotonic clock is recorded as a
-retryable exchange failure instead of leaving the claimed delivery leased.
-Synchronous operating-system DNS resolution happens before this deadline and
-remains an external resolver boundary.
+The absolute monotonic deadline starts before DNS resolution. If the resolver
+returns after the budget is exhausted, no connection is attempted; otherwise,
+failover receives only the remaining time. The same deadline is carried through
+TLS setup, request writes, response headers, and the bounded response-body read.
+Every blocking read and write receives only the remaining time, so incremental
+progress cannot restart the timeout. An unavailable or invalid monotonic clock
+is recorded as a retryable exchange failure instead of leaving the claimed
+delivery leased. The synchronous operating-system resolver call itself cannot
+be interrupted by this deadline and remains an external boundary.
 
 ### Independent cryptographic vector
 

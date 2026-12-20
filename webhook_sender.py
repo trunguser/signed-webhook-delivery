@@ -501,6 +501,9 @@ class HttpTransport:
 
     def resolve(self, url: str):
         parsed = self.policy.validate(url)
+        return parsed, self._resolve_addresses(parsed)
+
+    def _resolve_addresses(self, parsed):
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         try:
             records = self.resolver(
@@ -532,11 +535,13 @@ class HttpTransport:
             raise DestinationPolicyError(
                 "delivery destination resolved to a non-global address"
             )
-        return parsed, tuple(str(address) for address in addresses)
+        return tuple(str(address) for address in addresses)
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
-        parsed, addresses = self.resolve(url)
+        parsed = self.policy.validate(url)
         deadline = ExchangeDeadline(timeout, self.monotonic_clock)
+        addresses = self._resolve_addresses(parsed)
+        deadline.remaining(timeout)
         connection_class = (
             PinnedHTTPSConnection if parsed.scheme == "https"
             else PinnedHTTPConnection
