@@ -138,6 +138,25 @@ class StorageFailureTests(unittest.TestCase):
                 connection.close()
         self.assert_sanitized_storage_error(result)
 
+    def test_readiness_rejects_a_read_only_database(self):
+        def query_only_connect(_store):
+            connection = sqlite3.connect(self.database_path)
+            connection.execute("PRAGMA query_only = ON")
+            return connection
+
+        with patch.object(EventStore, "_connect", query_only_connect):
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_port, timeout=3
+            )
+            try:
+                connection.request("GET", "/readyz")
+                response = connection.getresponse()
+                result = response.status, response.read()
+            finally:
+                connection.close()
+
+        self.assertEqual(result, (503, b"storage unavailable"))
+
     def test_liveness_does_not_depend_on_storage(self):
         with patch.object(
             EventStore,

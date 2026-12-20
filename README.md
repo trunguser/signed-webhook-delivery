@@ -145,8 +145,9 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 | `503` | `storage unavailable` | SQLite could not open, read, write, or commit the receipt. The response is generic and does not include database details. |
 
 `GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
-opens the configured SQLite database and queries the receipt table; it returns
-`503 storage unavailable` if the receiver should be removed from service. The
+opens the configured SQLite database, starts a write transaction, and performs
+a no-op receipt-table update. It returns `503 storage unavailable` if the
+receiver cannot write receipts and should be removed from service. The
 readiness response does not expose database paths or SQLite error details.
 
 Keyring mode requires the versioned signature protocol. Senders must synchronize
@@ -206,10 +207,10 @@ docker run --rm \
 
 The image runs as UID and GID `10001`. Application files and the container root
 filesystem are read-only; only the named `/data` volume stores SQLite state.
-The built-in health check calls `/readyz`, so it verifies database access rather
-than process liveness alone. The CI smoke test builds the image, verifies these
-runtime restrictions, sends one valid signed delivery, and confirms that the
-same delivery is returned as `duplicate`.
+The built-in health check calls `/readyz`, so it verifies database read/write
+access rather than process liveness alone. The CI smoke test builds the image,
+verifies these runtime restrictions, sends one valid signed delivery, and
+confirms that the same delivery is returned as `duplicate`.
 
 The workflow records the local image ID, image tag, and full source commit, then
 generates a CycloneDX SBOM for that same tag. A repository-owned validator rejects

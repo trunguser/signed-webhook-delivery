@@ -259,4 +259,9 @@ class EventStore:
     def check_ready(self) -> None:
         """Raise ``sqlite3.Error`` unless the receipt database is usable."""
         with closing(self._connect()) as connection, connection:
+            connection.execute("PRAGMA busy_timeout = 1000")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute("SELECT 1 FROM received_events LIMIT 1").fetchone()
+            connection.execute(
+                "UPDATE received_events SET event_id = event_id WHERE 0"
+            )
