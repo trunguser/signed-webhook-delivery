@@ -4,10 +4,28 @@ import argparse
 import json
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from event_store import EventStore
 from sqlite_schema import SQLITE_MAX_UNIXEPOCH
+
+
+def _require_retention_schema(path):
+    uri = path.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                """
+                SELECT name FROM sqlite_master
+                WHERE type = 'table'
+                    AND name IN ('received_events', 'processing_jobs')
+                """
+            ).fetchall()
+        }
+    if tables != {"received_events", "processing_jobs"}:
+        raise sqlite3.DatabaseError("retention database schema is missing")
 
 
 def retention_cutoff(*, now, retention_seconds, timestamp_tolerance_seconds):
@@ -40,6 +58,7 @@ def run_cleanup(
     path = Path(database_path)
     if not path.is_file():
         raise FileNotFoundError("database file does not exist")
+    _require_retention_schema(path)
     cutoff = retention_cutoff(
         now=now,
         retention_seconds=retention_seconds,
