@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,21 @@ class WorkflowActionPolicyTests(unittest.TestCase):
 
     def test_repository_workflows_follow_policy(self):
         self.assertEqual(scan_directory(".github/workflows"), [])
+
+    def test_codeql_action_updates_are_grouped(self):
+        configuration = Path(".github/dependabot.yml").read_text(encoding="utf-8")
+        for group, applies_to in (
+            ("codeql-actions", "version-updates"),
+            ("codeql-actions-security", "security-updates"),
+        ):
+            with self.subTest(group=group):
+                pattern = (
+                    rf"(?ms)^      {group}:\n"
+                    rf"        applies-to: {applies_to}\n"
+                    r"        patterns:\n"
+                    r'          - "github/codeql-action/\*"$'
+                )
+                self.assertRegex(configuration, re.compile(pattern))
 
 
 if __name__ == "__main__":

@@ -8,5 +8,14 @@ updates:
       time: "04:17"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    groups:
+      codeql-actions:
+        applies-to: version-updates
+        patterns:
+          - "github/codeql-action/*"
+      codeql-actions-security:
+        applies-to: security-updates
+        patterns:
+          - "github/codeql-action/*"
     commit-message:
       prefix: ci
