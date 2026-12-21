@@ -842,6 +842,57 @@ class WebhookSenderTests(unittest.TestCase):
         )
         self.assertTrue(instances[0].response.closed)
 
+    def test_dns_resolution_consumes_the_exchange_timeout_budget(self):
+        class Clock:
+            value = 0
+
+            def __call__(self):
+                return self.value
+
+        clock = Clock()
+
+        def resolver(host, port, *, type):
+            clock.value = 6
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            ]
+
+        class Connection:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def request(self, *args, **kwargs):
+                pass
+
+            def getresponse(self):
+                return type(
+                    "Response",
+                    (),
+                    {
+                        "status": 204,
+                        "read": lambda self, limit: b"",
+                        "close": lambda self: None,
+                    },
+                )()
+
+            def close(self):
+                pass
+
+        transport = HttpTransport(
+            {"https://example.test"},
+            resolver=resolver,
+            monotonic_clock=clock,
+        )
+
+        with patch("webhook_sender.PinnedHTTPSConnection", Connection):
+            with self.assertRaisesRegex(TimeoutError, "deadline exceeded"):
+                transport.post(
+                    "https://example.test/events",
+                    b"{}",
+                    {"Content-Type": "application/json"},
+                    5,
+                )
+
     def test_deadline_reader_stops_slow_incremental_progress(self):
         clock_values = iter((0, 0.04, 0.09, 0.11))
         deadline = ExchangeDeadline(0.1, lambda: next(clock_values))
