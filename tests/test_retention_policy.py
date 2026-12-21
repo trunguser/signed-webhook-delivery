@@ -94,6 +94,42 @@ class RetentionPolicyTests(unittest.TestCase):
             )
         self.assertFalse(missing.exists())
 
+    def test_uninitialized_database_is_not_adopted_by_cleanup(self):
+        uninitialized = Path(self.temp_directory.name) / "uninitialized.sqlite3"
+        uninitialized.touch()
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "schema"):
+            run_cleanup(
+                uninitialized,
+                now=1000,
+                retention_seconds=600,
+                timestamp_tolerance_seconds=300,
+            )
+
+        with sqlite3.connect(uninitialized) as connection:
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        self.assertEqual(tables, [])
+
+    def test_compatible_unversioned_database_can_be_adopted(self):
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("DROP TABLE component_schema_versions")
+
+        result = run_cleanup(
+            self.database_path,
+            now=1000,
+            retention_seconds=600,
+            timestamp_tolerance_seconds=300,
+        )
+
+        self.assertEqual(result, {"cutoff": 400, "deleted": 0, "limit": 100})
+        with sqlite3.connect(self.database_path) as connection:
+            version = connection.execute(
+                "SELECT component, version FROM component_schema_versions"
+            ).fetchall()
+        self.assertEqual(version, [("event_store", 1)])
+
     def test_rejects_invalid_policy_values(self):
         for value in (-1, True, 1.5, "1000"):
             with self.subTest(value=value):

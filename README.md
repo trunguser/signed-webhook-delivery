@@ -287,10 +287,11 @@ python3 retention_policy.py \
   --limit 100
 ```
 
-The command refuses a missing database path instead of creating a new empty
-database. Its JSON result contains only the cutoff, batch limit, and deleted-row
-count; it does not expose event IDs or the database path. Scheduling and backup
-retention remain operator responsibilities.
+The command refuses a missing path or an existing file without the receipt and
+processing tables instead of initializing a new database. Its JSON result
+contains only the cutoff, batch limit, and deleted-row count; it does not expose
+event IDs or the database path. Scheduling and backup retention remain operator
+responsibilities.
 
 Job and receipt deletion share one transaction. A fault-injection test aborts
 the receipt deletion after the job deletion has executed and verifies that both
