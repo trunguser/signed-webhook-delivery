@@ -8,6 +8,7 @@ from pathlib import Path
 
 from event_store import EventStore
 from retention_policy import main, retention_cutoff, run_cleanup
+from sqlite_schema import SQLITE_MAX_UNIXEPOCH
 
 
 class RetentionPolicyTests(unittest.TestCase):
@@ -102,6 +103,20 @@ class RetentionPolicyTests(unittest.TestCase):
                         retention_seconds=600,
                         timestamp_tolerance_seconds=300,
                     )
+        with self.assertRaisesRegex(ValueError, "SQLite"):
+            retention_cutoff(
+                now=SQLITE_MAX_UNIXEPOCH + 601,
+                retention_seconds=600,
+                timestamp_tolerance_seconds=300,
+            )
+        self.assertEqual(
+            retention_cutoff(
+                now=SQLITE_MAX_UNIXEPOCH + 600,
+                retention_seconds=600,
+                timestamp_tolerance_seconds=300,
+            ),
+            SQLITE_MAX_UNIXEPOCH,
+        )
 
     def test_cli_emits_bounded_machine_readable_result(self):
         output = io.StringIO()

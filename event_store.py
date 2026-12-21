@@ -9,6 +9,7 @@ from pathlib import Path
 from event_identity import validate_event_id
 from sqlite_schema import (
     SQLITE_MAX_INTEGER,
+    SQLITE_MAX_UNIXEPOCH,
     ensure_component_schema,
     sqlite_lease_deadline,
 )
@@ -222,8 +223,13 @@ class EventStore:
 
     def purge_terminal(self, *, before: int, limit: int = 100) -> int:
         """Delete bounded terminal receipts older than a Unix-second cutoff."""
-        if isinstance(before, bool) or not isinstance(before, int) or before < 0:
-            raise ValueError("before must be non-negative integer Unix seconds")
+        if (
+            isinstance(before, bool)
+            or not isinstance(before, int)
+            or before < 0
+            or before > SQLITE_MAX_UNIXEPOCH
+        ):
+            raise ValueError("before must fit SQLite's Unix-second range")
         if (
             isinstance(limit, bool)
             or not isinstance(limit, int)

@@ -267,6 +267,8 @@ SQLite pages, the write-ahead log, filesystem snapshots, or backups.
 terminally failed jobs whose receipt predates the supplied Unix-second cutoff.
 The bounded transaction does not delete queued or processing work. Purging also
 removes the replay receipt, so the same event ID can be accepted as new later.
+Cutoffs outside SQLite's supported Unix-second datetime range are rejected
+instead of being converted to `NULL` and silently producing an empty batch.
 The cutoff must not include a receipt whose signed request could still pass
 timestamp validation. Operators must choose it under an explicit retention
 policy.
