@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from sqlite_schema import SQLITE_MAX_INTEGER
 from webhook_sender import (
     DeadlineSocket,
     DeadlineSocketIO,
@@ -186,6 +187,42 @@ class WebhookSenderTests(unittest.TestCase):
                     self.row("attempts", stored_event_id),
                     [(1, None, "InvalidStoredDelivery")],
                 )
+
+    def test_invalid_stored_attempt_count_is_failed_before_transport(self):
+        for event_id, corrupt_value in (
+            ("evt-negative-attempt", -1),
+            ("evt-text-attempt", "not-an-integer"),
+            ("evt-exhausted-attempt", SQLITE_MAX_INTEGER),
+        ):
+            with self.subTest(corrupt_value=corrupt_value):
+                self.enqueue(event_id)
+                with sqlite3.connect(self.database) as connection:
+                    connection.execute(
+                        "UPDATE outbound_deliveries SET attempt_count = ? "
+                        "WHERE event_id = ?",
+                        (corrupt_value, event_id),
+                    )
+                transport = FakeTransport([204])
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    transport,
+                    clock=lambda: 100,
+                )
+
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(transport.calls, [])
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    (
+                        "failed",
+                        corrupt_value,
+                        0,
+                        None,
+                        "InvalidStoredDelivery",
+                    ),
+                )
+                self.assertEqual(self.row("attempts", event_id), [])
 
     def test_delivery_worker_rejects_fractional_lease_duration(self):
         with self.assertRaises(ValueError):

@@ -369,6 +369,9 @@ transport configuration.
 The worker revalidates a claimed row before signing or constructing request
 headers. A malformed event ID, URL, body, or key ID is recorded as
 `InvalidStoredDelivery` and closed terminally without reaching the transport.
+The store validates the persisted attempt count before incrementing it; an
+invalid or exhausted claim generation is terminalized without creating attempt
+history or invoking the transport.
 This treats legacy or externally modified SQLite content as untrusted input.
 Malformed URL parser failures are normalized to the same bounded terminal path
 instead of escaping after a delivery has been claimed.
