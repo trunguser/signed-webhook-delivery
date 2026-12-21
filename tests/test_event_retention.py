@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from event_store import EventStore
+from sqlite_schema import SQLITE_MAX_UNIXEPOCH
 
 
 class EventRetentionTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class EventRetentionTests(unittest.TestCase):
         self.assertEqual(self.store.record("evt-reused", body), "new")
 
     def test_rejects_invalid_cleanup_bounds(self):
-        for before in (-1, True, 1.5, "100"):
+        for before in (-1, True, 1.5, "100", SQLITE_MAX_UNIXEPOCH + 1):
             with self.subTest(before=before):
                 with self.assertRaises(ValueError):
                     self.store.purge_terminal(before=before)
@@ -103,6 +104,10 @@ class EventRetentionTests(unittest.TestCase):
             with self.subTest(limit=limit):
                 with self.assertRaises(ValueError):
                     self.store.purge_terminal(before=100, limit=limit)
+        self.assertEqual(
+            self.store.purge_terminal(before=SQLITE_MAX_UNIXEPOCH),
+            0,
+        )
 
     def test_receipt_delete_failure_rolls_back_job_delete(self):
         body = b'{"id":"rollback"}'

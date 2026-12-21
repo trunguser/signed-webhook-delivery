@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from event_store import EventStore
+from sqlite_schema import SQLITE_MAX_UNIXEPOCH
 
 
 def retention_cutoff(*, now, retention_seconds, timestamp_tolerance_seconds):
@@ -22,7 +23,10 @@ def retention_cutoff(*, now, retention_seconds, timestamp_tolerance_seconds):
         raise ValueError(
             "retention_seconds must be at least twice timestamp_tolerance_seconds"
         )
-    return max(0, now - retention_seconds)
+    cutoff = max(0, now - retention_seconds)
+    if cutoff > SQLITE_MAX_UNIXEPOCH:
+        raise ValueError("retention cutoff exceeds SQLite's Unix-second range")
+    return cutoff
 
 
 def run_cleanup(

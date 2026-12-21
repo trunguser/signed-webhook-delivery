@@ -4,6 +4,7 @@ import sqlite3
 
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 SQLITE_MAX_INTEGER = 2**63 - 1
+SQLITE_MAX_UNIXEPOCH = 253402300799
 
 
 def sqlite_lease_deadline(now, lease_seconds):
