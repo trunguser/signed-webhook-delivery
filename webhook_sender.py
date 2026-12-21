@@ -13,7 +13,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from event_identity import validate_event_id
-from sqlite_schema import ensure_component_schema, sqlite_lease_deadline
+from sqlite_schema import (
+    SQLITE_MAX_INTEGER,
+    ensure_component_schema,
+    sqlite_lease_deadline,
+)
 from webhook_signature import (
     MAX_TIMESTAMP_SECONDS,
     sign_v1_request,
@@ -45,6 +49,10 @@ class ExchangeClockError(OSError):
 
 
 class InvalidAttemptHistoryError(RuntimeError):
+    pass
+
+
+class InvalidStoredDeliveryError(RuntimeError):
     pass
 
 
@@ -251,7 +259,7 @@ class DeliveryStore:
 
     def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:
         lease_until = sqlite_lease_deadline(now, lease_seconds)
-        history_collision = False
+        claim_error = None
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -266,36 +274,52 @@ class DeliveryStore:
             ).fetchone()
             if row is None:
                 return None
-            attempt_number = row[4] + 1
-            history_collision = connection.execute(
-                """
-                SELECT 1 FROM delivery_attempts
-                WHERE event_id = ? AND attempt_number = ?
-                """,
-                (row[0], attempt_number),
-            ).fetchone() is not None
-            if history_collision:
+            invalid_attempt_count = (
+                isinstance(row[4], bool)
+                or not isinstance(row[4], int)
+                or row[4] < 0
+                or row[4] >= SQLITE_MAX_INTEGER
+            )
+            if invalid_attempt_count:
+                claim_error = "InvalidStoredDelivery"
+            else:
+                attempt_number = row[4] + 1
+                history_collision = connection.execute(
+                    """
+                    SELECT 1 FROM delivery_attempts
+                    WHERE event_id = ? AND attempt_number = ?
+                    """,
+                    (row[0], attempt_number),
+                ).fetchone() is not None
+                if history_collision:
+                    claim_error = "InvalidAttemptHistory"
+            if claim_error is not None:
                 connection.execute(
                     """
                     UPDATE outbound_deliveries
                     SET state = 'failed', available_at = 0,
                         lease_until = NULL, last_status = NULL,
-                        last_error = 'InvalidAttemptHistory'
+                        last_error = ?
                     WHERE event_id = ?
                     """,
-                    (row[0],),
+                    (claim_error, row[0]),
                 )
             else:
                 connection.execute(
                     """
                     UPDATE outbound_deliveries
-                    SET state = 'delivering', attempt_count = attempt_count + 1,
+                    SET state = 'delivering',
+                        attempt_count = attempt_count + 1,
                         lease_until = ?, last_error = NULL
                     WHERE event_id = ?
                     """,
                     (lease_until, row[0]),
                 )
-        if history_collision:
+        if claim_error == "InvalidStoredDelivery":
+            raise InvalidStoredDeliveryError(
+                "delivery attempt count is invalid"
+            )
+        if claim_error == "InvalidAttemptHistory":
             raise InvalidAttemptHistoryError(
                 "next delivery attempt already has history"
             )
@@ -603,7 +627,7 @@ class DeliveryWorker:
         now = self._clock_seconds()
         try:
             delivery = self.store.claim_next(now, self.lease_seconds)
-        except InvalidAttemptHistoryError:
+        except (InvalidAttemptHistoryError, InvalidStoredDeliveryError):
             return RunResult.FAILED
         if delivery is None:
             return RunResult.IDLE
