@@ -63,6 +63,46 @@ class WebhookWorkerTests(unittest.TestCase):
             ("failed", 1, 0, None, "InvalidStoredJob"),
         )
 
+    def test_invalid_stored_attempt_count_is_failed_before_handler(self):
+        for event_id, corrupt_value in (
+            ("evt-negative-attempt", -1),
+            ("evt-text-attempt", "not-an-integer"),
+            ("evt-exhausted-attempt", SQLITE_MAX_INTEGER),
+        ):
+            with self.subTest(corrupt_value=corrupt_value):
+                self.add_job(event_id)
+                with sqlite3.connect(self.database_path) as connection:
+                    connection.execute(
+                        "UPDATE processing_jobs SET attempt_count = ? "
+                        "WHERE event_id = ?",
+                        (corrupt_value, event_id),
+                    )
+                handled = []
+                worker = WebhookWorker(
+                    self.store,
+                    handled.append,
+                    clock=lambda: 100,
+                )
+
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(handled, [])
+                self.assertEqual(
+                    self.job_row(event_id),
+                    (
+                        "failed",
+                        corrupt_value,
+                        0,
+                        None,
+                        "InvalidStoredJob",
+                    ),
+                )
+                with sqlite3.connect(self.database_path) as connection:
+                    body = connection.execute(
+                        "SELECT body FROM processing_jobs WHERE event_id = ?",
+                        (event_id,),
+                    ).fetchone()[0]
+                self.assertEqual(body, b"")
+
     def test_failure_schedules_exponential_retry_with_jitter(self):
         self.add_job()
 
