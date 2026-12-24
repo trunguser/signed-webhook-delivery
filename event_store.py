@@ -22,6 +22,10 @@ class ProcessingJob:
     attempt_count: int
 
 
+class InvalidStoredProcessingJobError(RuntimeError):
+    pass
+
+
 class EventStore:
     def __init__(self, database_path: str):
         self.database_path = str(Path(database_path))
@@ -143,6 +147,7 @@ class EventStore:
     def claim_next(self, *, now: int, lease_seconds: int = 30):
         """Atomically lease one queued job or recover an expired lease."""
         lease_until = sqlite_lease_deadline(now, lease_seconds)
+        invalid_stored_job = False
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -159,14 +164,36 @@ class EventStore:
             if row is None:
                 return None
             event_id, body, attempt_count = row
-            connection.execute(
-                """
-                UPDATE processing_jobs
-                SET state = 'processing', attempt_count = attempt_count + 1,
-                    lease_until = ?, last_error = NULL
-                WHERE event_id = ?
-                """,
-                (lease_until, event_id),
+            invalid_stored_job = (
+                isinstance(attempt_count, bool)
+                or not isinstance(attempt_count, int)
+                or attempt_count < 0
+                or attempt_count >= SQLITE_MAX_INTEGER
+            )
+            if invalid_stored_job:
+                connection.execute(
+                    """
+                    UPDATE processing_jobs
+                    SET state = 'failed', available_at = 0,
+                        lease_until = NULL, last_error = 'InvalidStoredJob',
+                        body = X''
+                    WHERE event_id = ?
+                    """,
+                    (event_id,),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE processing_jobs
+                    SET state = 'processing', attempt_count = attempt_count + 1,
+                        lease_until = ?, last_error = NULL
+                    WHERE event_id = ?
+                    """,
+                    (lease_until, event_id),
+                )
+        if invalid_stored_job:
+            raise InvalidStoredProcessingJobError(
+                "processing job attempt count is invalid"
             )
         return ProcessingJob(event_id, body, attempt_count + 1)
 
