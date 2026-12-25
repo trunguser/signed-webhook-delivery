@@ -78,6 +78,16 @@ class ReceiverTests(unittest.TestCase):
     def test_valid_signed_request(self):
         self.assertEqual(self.signed_request(b'{"id":"evt-1"}'), (200, b"accepted"))
 
+    def test_oversized_json_integer_returns_400_without_receipt(self):
+        body = b'{"id":"evt-large-integer","n":' + b"9" * 5000 + b"}"
+        self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                ("evt-large-integer",),
+            ).fetchone()
+        self.assertIsNone(row)
+
     def test_missing_signature(self):
         self.assertEqual(self.request(b'{"id":"evt-missing-signature"}', timestamp=int(time.time()))[0], 401)
 
