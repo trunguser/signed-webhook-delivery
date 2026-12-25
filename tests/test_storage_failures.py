@@ -157,6 +157,23 @@ class StorageFailureTests(unittest.TestCase):
 
         self.assertEqual(result, (503, b"storage unavailable"))
 
+    def test_readiness_rejects_missing_processing_queue(self):
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("DROP TABLE processing_jobs")
+
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=3
+        )
+        try:
+            connection.request("GET", "/readyz")
+            response = connection.getresponse()
+            result = response.status, response.read()
+        finally:
+            connection.close()
+
+        self.assertEqual(result, (503, b"storage unavailable"))
+        self.assertEqual(self.request("evt-queue-unavailable"), result)
+
     def test_liveness_does_not_depend_on_storage(self):
         with patch.object(
             EventStore,
