@@ -298,3 +298,7 @@ class EventStore:
             connection.execute(
                 "UPDATE received_events SET event_id = event_id WHERE 0"
             )
+            connection.execute("SELECT 1 FROM processing_jobs LIMIT 1").fetchone()
+            connection.execute(
+                "UPDATE processing_jobs SET event_id = event_id WHERE 0"
+            )

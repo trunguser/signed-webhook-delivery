@@ -148,9 +148,10 @@ X-Hub-Signature-256: sha256=<64 lowercase hexadecimal characters>
 
 `GET /healthz` reports only that the HTTP process can respond. `GET /readyz`
 opens the configured SQLite database, starts a write transaction, and performs
-a no-op receipt-table update. It returns `503 storage unavailable` if the
-receiver cannot write receipts and should be removed from service. The
-readiness response does not expose database paths or SQLite error details.
+no-op updates against the receipt and processing-job tables. It returns
+`503 storage unavailable` if either table is unavailable for the receiver's
+durable acknowledgement path. The readiness response does not expose database
+paths or SQLite error details.
 
 Keyring mode requires the versioned signature protocol. Senders must synchronize
 their clocks and sign the version, key ID, timestamp, and raw request body. The
