@@ -36,6 +36,13 @@ def _reject_nonstandard_constant(_value):
     raise InvalidJsonValue("non-standard JSON constant")
 
 
+def _finite_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise InvalidJsonValue("non-finite JSON number")
+    return number
+
+
 def _validate_json_nesting(value):
     if isinstance(value, str):
         quote, backslash, openers, closers = '"', "\\", "[{", "]}"
@@ -73,6 +80,7 @@ def _strict_json_loads(value):
         value,
         object_pairs_hook=_object_without_duplicate_keys,
         parse_constant=_reject_nonstandard_constant,
+        parse_float=_finite_json_float,
     )
 
 

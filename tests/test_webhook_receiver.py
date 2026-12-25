@@ -342,6 +342,16 @@ class ReceiverTests(unittest.TestCase):
                     (400, b"invalid JSON"),
                 )
 
+    def test_json_float_overflow_is_rejected_before_persistence(self):
+        body = b'{"id":"evt-float-overflow","value":1e999}'
+        self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
+        with sqlite3.connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT event_id FROM received_events WHERE event_id = ?",
+                ("evt-float-overflow",),
+            ).fetchone()
+        self.assertIsNone(row)
+
     def test_excessive_json_nesting_is_rejected_before_persistence(self):
         body = (
             b'{"id":"evt-deep-json","nested":'
