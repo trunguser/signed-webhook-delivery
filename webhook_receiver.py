@@ -332,7 +332,7 @@ def make_handler(
                 return
             try:
                 event = _strict_json_loads(body)
-            except (UnicodeDecodeError, json.JSONDecodeError, InvalidJsonValue):
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                 self._reply(400, b"invalid JSON")
                 return
             if not isinstance(event, dict):
