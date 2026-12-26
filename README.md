@@ -337,6 +337,9 @@ The final jittered delay is bounded from one second through
 hot retry loop and ensures positive jitter cannot exceed the operator's stated
 maximum backoff.
 
+The exponential calculation stops once the configured cap is reached, so a
+large attempt generation cannot require a correspondingly large power of two.
+
 The resulting retry timestamp must also fit SQLite's signed 64-bit integer
 range. The exact maximum remains schedulable; a delay that would cross it is
 converted to terminal `RetrySchedulingError` before persistence so the job does
