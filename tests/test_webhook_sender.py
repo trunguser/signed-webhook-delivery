@@ -493,6 +493,26 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(parsed.path, "/webhook")
         self.assertEqual(parsed.query, "source=queue")
 
+    def test_destination_policy_rejects_empty_userinfo_and_fragment(self):
+        policy = DestinationPolicy({"https://example.test"})
+        for url in (
+            "https://@example.test/webhook",
+            "https://:@example.test/webhook",
+            "https://example.test/webhook#",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(
+                    DestinationPolicyError, "credentials or a fragment"
+                ):
+                    policy.validate(url)
+
+        for origin in ("https://@example.test", "https://example.test#"):
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(
+                    DestinationPolicyError, "credentials or a fragment"
+                ):
+                    DestinationPolicy({origin})
+
     def test_destination_policy_rejects_host_and_port_substitution(self):
         policy = DestinationPolicy({"https://example.test:8443"})
         for url in (
