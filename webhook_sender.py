@@ -385,7 +385,7 @@ class DestinationPolicy:
             raise DestinationPolicyError(
                 "delivery URL must use an allowed HTTP scheme"
             )
-        if parsed.username or parsed.password or parsed.fragment:
+        if "@" in parsed.netloc or "#" in url:
             raise DestinationPolicyError(
                 "delivery URL must not contain credentials or a fragment"
             )
