@@ -353,6 +353,10 @@ claimed job is moved to terminal failure with `RetrySchedulingError` instead
 of remaining leased. The outbound worker applies the same boundary and keeps
 the triggering HTTP status when one exists.
 
+The outbound retry timestamp must fit SQLite's signed 64-bit integer range.
+An overflowing schedule becomes terminal `RetrySchedulingError` with its
+attempt history recorded instead of leaving the delivery leased.
+
 ## Outbound delivery
 
 `DeliveryStore` persists the destination, exact body, key ID, state, attempt
