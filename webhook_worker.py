@@ -90,10 +90,16 @@ class RetryPolicy:
             or not 0 <= random_value < 1
         ):
             raise ValueError("random_value must be in [0, 1)")
-        exponential = min(
-            self.max_delay_seconds,
-            self.base_delay_seconds * (2 ** (attempt_count - 1)),
-        )
+        cap_generation = (
+            self.max_delay_seconds // self.base_delay_seconds
+        ).bit_length()
+        if attempt_count > cap_generation:
+            exponential = self.max_delay_seconds
+        else:
+            exponential = min(
+                self.max_delay_seconds,
+                self.base_delay_seconds * (2 ** (attempt_count - 1)),
+            )
         multiplier = 1 - self.jitter_ratio + (2 * self.jitter_ratio * random_value)
         return min(
             self.max_delay_seconds,

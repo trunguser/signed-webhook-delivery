@@ -300,6 +300,19 @@ class WebhookWorkerTests(unittest.TestCase):
         self.assertEqual(policy.delay_seconds(2, 0.5), 10)
         self.assertEqual(policy.delay_seconds(20, 0.5), 20)
 
+    def test_capped_backoff_avoids_huge_exponent(self):
+        class CappedAttempt(int):
+            def __sub__(self, _other):
+                raise AssertionError("capped backoff must not compute an exponent")
+
+        policy = RetryPolicy(
+            base_delay_seconds=5,
+            max_delay_seconds=5,
+            jitter_ratio=0,
+        )
+        self.assertEqual(policy.delay_seconds(CappedAttempt(2), 0.5), 5)
+        self.assertEqual(policy.delay_seconds(SQLITE_MAX_INTEGER, 0.5), 5)
+
     def test_jittered_delay_stays_within_configured_bounds(self):
         policy = RetryPolicy(
             max_attempts=10,
