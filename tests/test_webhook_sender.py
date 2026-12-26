@@ -595,6 +595,57 @@ class WebhookSenderTests(unittest.TestCase):
             [(1, None, "DestinationResolutionError")],
         )
 
+    def test_retry_timestamp_overflow_terminalizes_claim(self):
+        self.enqueue("evt-retry-overflow")
+        transport = FakeTransport([503])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=SQLITE_MAX_INTEGER,
+                max_delay_seconds=SQLITE_MAX_INTEGER,
+                jitter_ratio=0,
+            ),
+            clock=lambda: 100,
+            random_source=lambda: 0.5,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(
+            self.row("delivery", "evt-retry-overflow"),
+            ("failed", 1, 0, 503, "RetrySchedulingError"),
+        )
+        self.assertEqual(
+            self.row("attempts", "evt-retry-overflow"),
+            [(1, 503, "RetrySchedulingError")],
+        )
+
+    def test_retry_timestamp_accepts_sqlite_integer_boundary(self):
+        self.enqueue("evt-retry-boundary")
+        delay = SQLITE_MAX_INTEGER - 100
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            FakeTransport([503]),
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=delay,
+                max_delay_seconds=delay,
+                jitter_ratio=0,
+            ),
+            clock=lambda: 100,
+            random_source=lambda: 0.5,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.row("delivery", "evt-retry-boundary"),
+            ("queued", 1, SQLITE_MAX_INTEGER, 503, None),
+        )
+
     def test_destination_policy_failure_is_terminal_without_retry(self):
         self.enqueue()
         worker = DeliveryWorker(

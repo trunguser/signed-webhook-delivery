@@ -17,6 +17,7 @@ from sqlite_schema import (
     SQLITE_MAX_INTEGER,
     ensure_component_schema,
     sqlite_lease_deadline,
+    sqlite_retry_timestamp,
 )
 from webhook_signature import (
     MAX_TIMESTAMP_SECONDS,
@@ -732,7 +733,8 @@ class DeliveryWorker:
             delay = retry_delay_seconds(
                 self.retry_policy, delivery.attempt_count, self.random_source
             )
-        except RetrySchedulingError:
+            retry_at = sqlite_retry_timestamp(now, delay)
+        except (RetrySchedulingError, ValueError):
             self.store.finish_attempt(
                 delivery, now, status=status,
                 error_code="RetrySchedulingError"
@@ -740,6 +742,6 @@ class DeliveryWorker:
             return RunResult.FAILED
         self.store.finish_attempt(
             delivery, now, status=status, error_code=error_code,
-            retry_at=now + delay
+            retry_at=retry_at
         )
         return RunResult.RETRY_SCHEDULED
