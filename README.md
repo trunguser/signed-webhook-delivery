@@ -219,10 +219,11 @@ confirms that the same delivery is returned as `duplicate`.
 
 The workflow records the local image ID, image tag, and full source commit, then
 generates a CycloneDX SBOM for that same tag. A repository-owned validator rejects
-a mismatched image identity, missing tag, malformed source commit, invalid SBOM
-format, or empty component inventory. The inspect record, subject record, and
-SBOM are retained together as the `container-supply-chain-evidence` artifact for
-14 days. This establishes traceability inside one workflow run; it is not a
+a mismatched image identity (including Trivy's SBOM image ID), missing tag,
+malformed source commit, invalid SBOM format, or empty component inventory.
+The inspect record, subject record, and SBOM are retained together as the
+`container-supply-chain-evidence` artifact for 14 days. This establishes
+traceability inside one workflow run; it is not a
 registry signature or a provenance attestation.
 
 The container workflow also scans the exact image used by the smoke test with a

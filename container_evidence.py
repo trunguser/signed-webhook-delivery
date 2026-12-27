@@ -49,8 +49,23 @@ def validate_evidence(image_inspect, subject, sbom):
     components = sbom.get("components")
     if not isinstance(components, list) or not components:
         raise ValueError("SBOM must contain at least one component")
-    if not isinstance(sbom.get("metadata"), dict):
+    metadata = sbom.get("metadata")
+    if not isinstance(metadata, dict):
         raise ValueError("SBOM must contain metadata")
+    component = metadata.get("component")
+    if not isinstance(component, dict) or component.get("type") != "container":
+        raise ValueError("SBOM must identify a container component")
+    properties = component.get("properties")
+    if not isinstance(properties, list):
+        raise ValueError("SBOM image ID is missing or ambiguous")
+    image_ids = [
+        property.get("value")
+        for property in properties
+        if isinstance(property, dict)
+        and property.get("name") == "aquasecurity:trivy:ImageID"
+    ]
+    if image_ids != [record["Id"]]:
+        raise ValueError("SBOM image ID does not match image inspect evidence")
     return {
         "image_id": record["Id"],
         "image_ref": subject["image_ref"],
