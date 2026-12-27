@@ -399,7 +399,7 @@ def main():
     args = parser.parse_args()
     serialized_keys = os.environ.get("WEBHOOK_KEYS")
     legacy_secret = os.environ.get("WEBHOOK_SECRET")
-    if serialized_keys:
+    if serialized_keys is not None:
         try:
             configured_keys = _strict_json_loads(serialized_keys)
             if not isinstance(configured_keys, dict):

@@ -1,0 +1,29 @@
+import contextlib
+import io
+import unittest
+from unittest.mock import patch
+
+from webhook_receiver import main
+
+
+class ReceiverConfigurationTests(unittest.TestCase):
+    def test_explicit_empty_keyring_does_not_enable_legacy_secret(self):
+        with (
+            patch.dict(
+                "os.environ",
+                {"WEBHOOK_KEYS": "", "WEBHOOK_SECRET": "legacy-secret"},
+                clear=True,
+            ),
+            patch("sys.argv", ["webhook_receiver"]),
+            patch("webhook_receiver.ThreadingHTTPServer") as server,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            main()
+
+        self.assertEqual(stopped.exception.code, 2)
+        server.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
