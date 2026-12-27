@@ -18,7 +18,15 @@ class ContainerEvidenceTests(unittest.TestCase):
         self.sbom = {
             "bomFormat": "CycloneDX",
             "specVersion": "1.6",
-            "metadata": {"component": {"name": "signed-webhook-delivery:ci"}},
+            "metadata": {
+                "component": {
+                    "type": "container",
+                    "name": "signed-webhook-delivery:ci",
+                    "properties": [
+                        {"name": "aquasecurity:trivy:ImageID", "value": IMAGE_ID}
+                    ],
+                }
+            },
             "components": [{"name": "python", "version": "3.14"}],
         }
 
@@ -41,6 +49,24 @@ class ContainerEvidenceTests(unittest.TestCase):
     def test_empty_component_inventory_is_rejected(self):
         self.sbom["components"] = []
         with self.assertRaisesRegex(ValueError, "component"):
+            validate_evidence(self.inspect, self.subject, self.sbom)
+
+    def test_sbom_cannot_name_a_different_image(self):
+        self.sbom["metadata"]["component"]["properties"][0]["value"] = (
+            "sha256:" + "c" * 64
+        )
+        with self.assertRaisesRegex(ValueError, "SBOM image ID"):
+            validate_evidence(self.inspect, self.subject, self.sbom)
+
+    def test_sbom_without_image_id_is_rejected(self):
+        self.sbom["metadata"]["component"]["properties"] = []
+        with self.assertRaisesRegex(ValueError, "SBOM image ID"):
+            validate_evidence(self.inspect, self.subject, self.sbom)
+
+    def test_duplicate_sbom_image_id_is_rejected(self):
+        properties = self.sbom["metadata"]["component"]["properties"]
+        properties.append(properties[0].copy())
+        with self.assertRaisesRegex(ValueError, "SBOM image ID"):
             validate_evidence(self.inspect, self.subject, self.sbom)
 
 

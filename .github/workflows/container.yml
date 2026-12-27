@@ -13,6 +13,8 @@ on:
       - "retention_policy.py"
       - "sqlite_schema.py"
       - "webhook_signature.py"
+      - "container_evidence.py"
+      - "tests/test_container_evidence.py"
   push:
     branches: [main]
     paths:
@@ -26,6 +28,8 @@ on:
       - "retention_policy.py"
       - "sqlite_schema.py"
       - "webhook_signature.py"
+      - "container_evidence.py"
+      - "tests/test_container_evidence.py"
 
 permissions:
   contents: read
