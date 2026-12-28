@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build image
-        run: docker build --tag signed-webhook-delivery:ci .
+        run: docker build --build-arg SOURCE_COMMIT="${GITHUB_SHA}" --tag signed-webhook-delivery:ci .
       - name: Record image identity
         run: |
           mkdir -p container-evidence
