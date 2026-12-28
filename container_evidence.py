@@ -44,6 +44,14 @@ def validate_evidence(image_inspect, subject, sbom):
         raise ValueError("subject image reference is absent from image inspect evidence")
     if not COMMIT_PATTERN.fullmatch(subject.get("source_commit", "")):
         raise ValueError("subject source commit must be a full Git commit SHA")
+    config = record.get("Config")
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    revision = (
+        labels.get("org.opencontainers.image.revision")
+        if isinstance(labels, dict) else None
+    )
+    if revision != subject["source_commit"]:
+        raise ValueError("subject source commit does not match image revision")
     if not isinstance(sbom, dict) or sbom.get("bomFormat") != "CycloneDX":
         raise ValueError("SBOM must use CycloneDX")
     components = sbom.get("components")

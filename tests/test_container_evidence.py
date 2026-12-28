@@ -9,7 +9,11 @@ COMMIT = "b" * 40
 
 class ContainerEvidenceTests(unittest.TestCase):
     def setUp(self):
-        self.inspect = [{"Id": IMAGE_ID, "RepoTags": ["signed-webhook-delivery:ci"]}]
+        self.inspect = [{
+            "Id": IMAGE_ID,
+            "RepoTags": ["signed-webhook-delivery:ci"],
+            "Config": {"Labels": {"org.opencontainers.image.revision": COMMIT}},
+        }]
         self.subject = record_subject(
             self.inspect,
             "signed-webhook-delivery:ci",
@@ -44,6 +48,16 @@ class ContainerEvidenceTests(unittest.TestCase):
     def test_subject_reference_must_be_present_on_image(self):
         self.subject["image_ref"] = "different:tag"
         with self.assertRaisesRegex(ValueError, "reference"):
+            validate_evidence(self.inspect, self.subject, self.sbom)
+
+    def test_subject_source_commit_must_match_image_revision(self):
+        self.subject["source_commit"] = "c" * 40
+        with self.assertRaisesRegex(ValueError, "image revision"):
+            validate_evidence(self.inspect, self.subject, self.sbom)
+
+    def test_missing_image_revision_is_rejected(self):
+        self.inspect[0]["Config"]["Labels"].clear()
+        with self.assertRaisesRegex(ValueError, "image revision"):
             validate_evidence(self.inspect, self.subject, self.sbom)
 
     def test_empty_component_inventory_is_rejected(self):
