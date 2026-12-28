@@ -352,6 +352,26 @@ class ReceiverTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNone(row)
 
+    def test_unpaired_json_surrogates_are_rejected_before_persistence(self):
+        bodies = (
+            (b'{"id":"evt-surrogate-value","value":"\\ud800"}', "evt-surrogate-value"),
+            (b'{"id":"evt-surrogate-key","nested":{"\\udfff":1}}', "evt-surrogate-key"),
+            (b'{"id":"evt-surrogate-list","items":[{"value":"\\udc00"}]}', "evt-surrogate-list"),
+        )
+        for body, event_id in bodies:
+            with self.subTest(event_id=event_id):
+                self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
+                with sqlite3.connect(self.database_path) as connection:
+                    receipt = connection.execute(
+                        "SELECT event_id FROM received_events WHERE event_id = ?",
+                        (event_id,),
+                    ).fetchone()
+                self.assertIsNone(receipt)
+
+    def test_valid_json_surrogate_pair_is_accepted(self):
+        body = b'{"id":"evt-surrogate-pair","value":"\\ud834\\udd1e"}'
+        self.assertEqual(self.signed_request(body), (200, b"accepted"))
+
     def test_excessive_json_nesting_is_rejected_before_persistence(self):
         body = (
             b'{"id":"evt-deep-json","nested":'

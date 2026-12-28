@@ -72,16 +72,32 @@ def _validate_json_nesting(value):
             depth -= 1
 
 
+def _reject_unpaired_surrogates(value):
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(character) <= 0xDFFF for character in item):
+                raise InvalidJsonValue("unpaired JSON surrogate")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def _strict_json_loads(value):
     if isinstance(value, (bytes, bytearray)):
         value = bytes(value).decode("utf-8")
     _validate_json_nesting(value)
-    return json.loads(
+    parsed = json.loads(
         value,
         object_pairs_hook=_object_without_duplicate_keys,
         parse_constant=_reject_nonstandard_constant,
         parse_float=_finite_json_float,
     )
+    _reject_unpaired_surrogates(parsed)
+    return parsed
 
 
 def _is_json_content_type(value):
