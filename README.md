@@ -117,7 +117,9 @@ and non-standard constants such as `NaN` or `Infinity` are rejected, even when
 the exact bytes carry a valid signature. JSON objects and arrays may nest at
 most 64 levels; bracket characters inside strings do not consume that budget.
 Numeric literals that overflow to a non-finite float are also rejected before
-the event is persisted.
+the event is persisted. Escaped unpaired UTF-16 surrogates in object keys or
+string values are rejected before persistence; valid surrogate pairs remain
+accepted as Unicode characters.
 
 ```http
 POST /webhook HTTP/1.1
