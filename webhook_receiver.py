@@ -283,6 +283,8 @@ def make_handler(
                 if len(entries) > 1:
                     return None
                 values[name] = entries[0] if entries else None
+            if values["Host"] is None or not values["Host"].strip():
+                return None
             if self.headers.get_all("Transfer-Encoding", []):
                 return None
             return values

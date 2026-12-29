@@ -197,6 +197,33 @@ class ReceiverTests(unittest.TestCase):
                     (400, b"ambiguous request"),
                 )
 
+    def test_host_header_must_be_present_and_nonempty(self):
+        for name, host_headers in (
+            ("missing", []),
+            ("empty", [("Host", "")]),
+            ("blank", [("Host", "   ")]),
+        ):
+            with self.subTest(host=name):
+                event_id = "evt-host-" + name
+                body = ('{"id":"' + event_id + '"}').encode()
+                timestamp = int(time.time())
+                headers = host_headers + [
+                    ("Content-Length", str(len(body))),
+                    ("Content-Type", "application/json"),
+                    ("X-Webhook-Timestamp", str(timestamp)),
+                    ("X-Hub-Signature-256", sign_request(self.secret, body, timestamp)),
+                ]
+                self.assertEqual(
+                    self.request_with_raw_headers(body, headers),
+                    (400, b"ambiguous request"),
+                )
+                with sqlite3.connect(self.database_path) as connection:
+                    receipt = connection.execute(
+                        "SELECT event_id FROM received_events WHERE event_id = ?",
+                        (event_id,),
+                    ).fetchone()
+                self.assertIsNone(receipt)
+
     def test_transfer_encoding_with_content_length_is_rejected(self):
         body = b'{"id":"evt-transfer-encoding"}'
         timestamp = int(time.time())

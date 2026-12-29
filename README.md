@@ -64,8 +64,9 @@ The receiver authenticates the version and key ID rather than treating them as
 trusted routing metadata. It requires `X-Webhook-Version`,
 `X-Webhook-Key-Id`, and `X-Webhook-Timestamp`, and rejects requests more than
 300 seconds away from its clock by default. Before reading the body, the
-receiver requires a single value for `Host`, `Content-Length`, and every
-authentication header, and rejects `Transfer-Encoding`. `Content-Encoding`
+receiver requires exactly one non-empty `Host`, validates a single
+`Content-Length`, rejects duplicate authentication headers and any
+`Transfer-Encoding`. `Content-Encoding`
 must be absent or the single value `identity`; encoded request bodies are not
 decoded by this receiver and are rejected before reading or persistence. This
 keeps the application from choosing one interpretation of duplicated
