@@ -29,7 +29,7 @@ This repository studies a specific security boundary: an HMAC signature can auth
 | Source analysis | Commit-pinned CodeQL with Python `security-extended` queries | Pull requests, `main`, and weekly scans upload code-scanning results and retain SARIF evidence for 14 days |
 | Workflow dependencies | Full-SHA policy test plus weekly grouped Dependabot checks | Mutable external Action references fail CI; CodeQL steps update atomically and proposed updates still require PR review |
 | Durable delivery | SQLite outbox and attempt history | Sender retries survive process restarts and remain auditable |
-| Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, keys, or versions are incompatible |
+| Schema compatibility | Per-component version and structural contract | Startup fails before serving when required tables, columns, types, primary-key collations, or versions are incompatible |
 | Destination scope | Explicit scheme, host, and port allowlist | The production transport denies destinations outside operator-approved origins |
 | Concurrent safety | Atomic `INSERT OR IGNORE` | The eight-request test observes one acceptance and seven duplicate responses |
 
@@ -459,10 +459,10 @@ If SQLite schema initialization fails while the handler is being created, applic
 
 Each SQLite component records its own schema version in
 `component_schema_versions`. On startup it checks every required table,
-column declaration, nullability contract, primary key, and required
-receipt-to-job foreign key before registering or accepting that version. A
-compatible unversioned database is adopted as version 1; a partial schema,
-changed constraint, missing relationship, or unsupported component version
+column declaration, nullability contract, primary key and its binary collation,
+and required receipt-to-job foreign key before registering or accepting that
+version. A compatible unversioned database is adopted as version 1; a partial schema,
+changed primary key, missing relationship, or unsupported component version
 fails closed. Runtime foreign-key enforcement
 cannot restore a relationship that is absent from the schema. The receipt and
 outbound components can coexist in one file without sharing a single global

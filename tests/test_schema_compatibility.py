@@ -68,6 +68,63 @@ class SchemaCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.DatabaseError, "primary key"):
             EventStore(self.database)
 
+    def test_receipt_store_rejects_case_insensitive_primary_key(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                """
+                CREATE TABLE received_events (
+                    event_id TEXT PRIMARY KEY COLLATE NOCASE,
+                    body_sha256 TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                )
+                """
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "primary key collation"):
+            EventStore(self.database)
+
+    def test_delivery_store_rejects_case_insensitive_primary_key(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                """
+                CREATE TABLE outbound_deliveries (
+                    event_id TEXT PRIMARY KEY COLLATE NOCASE,
+                    url TEXT NOT NULL,
+                    body BLOB NOT NULL,
+                    key_id TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL,
+                    available_at INTEGER NOT NULL,
+                    lease_until INTEGER,
+                    last_status INTEGER,
+                    last_error TEXT
+                )
+                """
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "primary key collation"):
+            DeliveryStore(self.database)
+
+    def test_delivery_attempt_history_rejects_case_insensitive_primary_key(self):
+        DeliveryStore(self.database)
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("DROP TABLE delivery_attempts")
+            connection.execute(
+                """
+                CREATE TABLE delivery_attempts (
+                    event_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    attempted_at INTEGER NOT NULL,
+                    http_status INTEGER,
+                    error_code TEXT,
+                    PRIMARY KEY (event_id COLLATE NOCASE, attempt_number)
+                )
+                """
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "primary key collation"):
+            DeliveryStore(self.database)
+
     def test_receipt_store_rejects_missing_processing_job_foreign_key(self):
         with sqlite3.connect(self.database) as connection:
             connection.execute(

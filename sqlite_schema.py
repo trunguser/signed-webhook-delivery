@@ -75,6 +75,22 @@ def ensure_component_schema(
         actual_primary_key = {row[1] for row in rows if row[5]}
         if actual_primary_key != set(primary_keys.get(table, ())):
             raise sqlite3.DatabaseError("database primary key is incompatible")
+        indexes = connection.execute(
+            f'PRAGMA index_list("{table}")'
+        ).fetchall()
+        primary_key_indexes = [row[1] for row in indexes if row[3] == "pk"]
+        if len(primary_key_indexes) != 1:
+            raise sqlite3.DatabaseError("database primary key collation is incompatible")
+        index_name = primary_key_indexes[0].replace('"', '""')
+        index_columns = connection.execute(
+            f'PRAGMA index_xinfo("{index_name}")'
+        ).fetchall()
+        key_columns = [row for row in index_columns if row[5]]
+        if (
+            {row[2] for row in key_columns} != actual_primary_key
+            or any(row[4] != "BINARY" for row in key_columns)
+        ):
+            raise sqlite3.DatabaseError("database primary key collation is incompatible")
         actual_not_null = {row[1] for row in rows if row[3]}
         if actual_not_null != set(not_null_columns.get(table, ())):
             raise sqlite3.DatabaseError(
