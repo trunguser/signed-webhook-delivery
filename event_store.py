@@ -138,6 +138,10 @@ class EventStore:
                 """,
                 (event_id,),
             ).fetchone()
+            if stored is None:
+                raise sqlite3.DatabaseError(
+                    "ignored receipt insert has no matching event ID"
+                )
             if stored[1] is None:
                 raise sqlite3.DatabaseError(
                     "receipt is missing its processing job"

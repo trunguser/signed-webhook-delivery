@@ -1224,6 +1224,25 @@ class WebhookSenderTests(unittest.TestCase):
             "conflict",
         )
 
+    def test_ignored_insert_without_matching_delivery_is_storage_error(self):
+        self.enqueue("evt-first")
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                "CREATE UNIQUE INDEX delivery_prefix_unique "
+                "ON outbound_deliveries(substr(event_id, 1, 3))"
+            )
+
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "matching delivery"):
+            self.store.enqueue(
+                "evt-second", "https://example.test/webhook",
+                b'{"id":"evt-second"}', "primary",
+            )
+        with sqlite3.connect(self.database) as connection:
+            rows = connection.execute(
+                "SELECT event_id FROM outbound_deliveries ORDER BY event_id"
+            ).fetchall()
+        self.assertEqual(rows, [("evt-first",)])
+
 
 if __name__ == "__main__":
     unittest.main()
