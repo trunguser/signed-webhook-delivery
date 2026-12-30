@@ -109,6 +109,21 @@ class StorageFailureTests(unittest.TestCase):
         ):
             self.assertNotIn(sensitive, body)
 
+    def test_ignored_insert_without_matching_receipt_returns_503(self):
+        self.assertEqual(self.request("evt-first"), (200, b"accepted"))
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute(
+                "CREATE UNIQUE INDEX receipt_prefix_unique "
+                "ON received_events(substr(event_id, 1, 3))"
+            )
+
+        self.assert_sanitized_storage_error(self.request("evt-second"))
+        with sqlite3.connect(self.database_path) as connection:
+            rows = connection.execute(
+                "SELECT event_id FROM received_events ORDER BY event_id"
+            ).fetchall()
+        self.assertEqual(rows, [("evt-first",)])
+
     def test_database_open_failure_returns_sanitized_503(self):
         with patch.object(
             EventStore,

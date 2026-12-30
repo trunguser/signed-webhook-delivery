@@ -256,6 +256,10 @@ class DeliveryStore:
                 "SELECT url, body, key_id FROM outbound_deliveries WHERE event_id = ?",
                 (event_id,),
             ).fetchone()
+            if row is None:
+                raise sqlite3.DatabaseError(
+                    "ignored delivery insert has no matching delivery"
+                )
         return "duplicate" if row == (url, body, key_id) else "conflict"
 
     def claim_next(self, now: int, lease_seconds: int) -> Delivery | None:

@@ -170,6 +170,11 @@ An explicitly set but empty `WEBHOOK_KEYS` fails startup, even when
 
 The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
 
+Both receipt and outbound stores require an ignored insert to resolve to the
+same event ID. If another SQLite constraint suppresses the insert, the receipt
+path returns sanitized `503 storage unavailable` and outbound enqueue raises a
+database error instead of misclassifying the attempt as a conflict.
+
 A duplicate acknowledgement also requires the receipt's processing job to still
 exist. If external corruption or manual database changes remove that job while
 leaving its receipt, the receiver fails closed with `503 storage unavailable`
