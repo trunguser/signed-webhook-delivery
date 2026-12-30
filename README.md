@@ -494,7 +494,8 @@ python3 webhook_receiver.py --database webhook-events.sqlite3
 
 It listens on `127.0.0.1:8080` by default. `local-demo-only` is demonstration data, not a production secret.
 Set `--max-active-requests` to match the instance's thread and SQLite capacity.
-`--header-read-timeout` accepts positive, finite seconds and defaults to 10.
+`--header-read-timeout` and `--body-read-timeout` accept values greater than
+zero and at most 60 seconds; both default to 10.
 
 To rotate keys, configure a JSON object with both the retiring and replacement
 keys, move senders to the replacement key ID, and remove the retiring key only

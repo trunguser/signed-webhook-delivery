@@ -9,6 +9,13 @@ from webhook_receiver import BoundedThreadingHTTPServer
 
 
 class ServerLimitsTests(unittest.TestCase):
+    def test_excessive_header_timeout_is_rejected_by_server(self):
+        with self.assertRaises(ValueError):
+            BoundedThreadingHTTPServer(
+                ("127.0.0.1", 0), BaseHTTPRequestHandler,
+                header_read_timeout_seconds=1e10,
+            )
+
     def test_silent_client_releases_request_slot_after_header_timeout(self):
         entered = threading.Event()
 

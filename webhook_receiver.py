@@ -20,6 +20,16 @@ DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
 DEFAULT_BODY_READ_TIMEOUT_SECONDS = 10
 DEFAULT_MAX_ACTIVE_REQUESTS = 32
 DEFAULT_HEADER_READ_TIMEOUT_SECONDS = 10
+MAX_READ_TIMEOUT_SECONDS = 60
+
+
+def _valid_read_timeout(value):
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and 0 < value <= MAX_READ_TIMEOUT_SECONDS
+    )
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -32,8 +42,8 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     ):
         if max_active_requests < 1:
             raise ValueError("max_active_requests must be positive")
-        if not math.isfinite(header_read_timeout_seconds) or header_read_timeout_seconds <= 0:
-            raise ValueError("header_read_timeout_seconds must be positive and finite")
+        if not _valid_read_timeout(header_read_timeout_seconds):
+            raise ValueError("header_read_timeout_seconds must be between 0 and 60 seconds")
         self._request_slots = threading.BoundedSemaphore(max_active_requests)
         self._header_read_timeout_seconds = header_read_timeout_seconds
         super().__init__(server_address, handler)
@@ -260,13 +270,8 @@ def make_handler(
         or timestamp_tolerance_seconds < 0
     ):
         raise ValueError("timestamp tolerance must be a non-negative integer")
-    if (
-        isinstance(body_read_timeout_seconds, bool)
-        or not isinstance(body_read_timeout_seconds, (int, float))
-        or not math.isfinite(body_read_timeout_seconds)
-        or body_read_timeout_seconds <= 0
-    ):
-        raise ValueError("body read timeout must be positive and finite")
+    if not _valid_read_timeout(body_read_timeout_seconds):
+        raise ValueError("body read timeout must be between 0 and 60 seconds")
     store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
@@ -493,12 +498,12 @@ def main():
         parser.error("set WEBHOOK_KEYS or WEBHOOK_SECRET")
     if args.timestamp_tolerance < 0:
         parser.error("--timestamp-tolerance must be non-negative")
-    if not math.isfinite(args.body_read_timeout) or args.body_read_timeout <= 0:
-        parser.error("--body-read-timeout must be positive and finite")
+    if not _valid_read_timeout(args.body_read_timeout):
+        parser.error("--body-read-timeout must be between 0 and 60 seconds")
     if args.max_active_requests < 1:
         parser.error("--max-active-requests must be positive")
-    if not math.isfinite(args.header_read_timeout) or args.header_read_timeout <= 0:
-        parser.error("--header-read-timeout must be positive and finite")
+    if not _valid_read_timeout(args.header_read_timeout):
+        parser.error("--header-read-timeout must be between 0 and 60 seconds")
     server = BoundedThreadingHTTPServer(
         (args.host, args.port),
         make_handler(

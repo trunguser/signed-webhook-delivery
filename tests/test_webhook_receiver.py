@@ -510,7 +510,7 @@ class ReceiverTests(unittest.TestCase):
     def test_invalid_body_read_deadline_configuration_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = str(Path(directory) / "deadline.sqlite3")
-            for value in (0, -1, True, "1", float("nan"), float("inf")):
+            for value in (0, -1, True, "1", float("nan"), float("inf"), 1e10):
                 with self.subTest(value=value):
                     with self.assertRaises(ValueError):
                         make_handler(
