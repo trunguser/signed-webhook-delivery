@@ -1,0 +1,67 @@
+import http.client
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler
+
+from webhook_receiver import BoundedThreadingHTTPServer
+
+
+class ServerLimitsTests(unittest.TestCase):
+    def test_overload_is_rejected_and_capacity_recovers(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/hold":
+                    entered.set()
+                    release.wait(5)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = BoundedThreadingHTTPServer(("127.0.0.1", 0), Handler, max_active_requests=1)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        first = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            first.request("GET", "/hold")
+            self.assertTrue(entered.wait(5))
+            second = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                second.request("GET", "/next")
+                response = second.getresponse()
+                self.assertEqual(response.status, 503)
+                self.assertEqual(response.read(), b"")
+            finally:
+                second.close()
+
+            release.set()
+            self.assertEqual(first.getresponse().status, 200)
+            first.close()
+            deadline = time.monotonic() + 2
+            while True:
+                third = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    third.request("GET", "/next")
+                    status = third.getresponse().status
+                finally:
+                    third.close()
+                if status == 200 or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(status, 200)
+        finally:
+            release.set()
+            first.close()
+            server.shutdown()
+            server.server_close()
+            worker.join(5)
+
+
+if __name__ == "__main__":
+    unittest.main()

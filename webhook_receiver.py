@@ -5,6 +5,7 @@ import math
 import os
 import socket
 import sqlite3
+import threading
 import time
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,43 @@ MAX_BODY_BYTES = 64 * 1024
 MAX_JSON_NESTING = 64
 DEFAULT_TIMESTAMP_TOLERANCE_SECONDS = 300
 DEFAULT_BODY_READ_TIMEOUT_SECONDS = 10
+DEFAULT_MAX_ACTIVE_REQUESTS = 32
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Bound request threads, including clients waiting to finish their bodies."""
+
+    def __init__(self, server_address, handler, *, max_active_requests=DEFAULT_MAX_ACTIVE_REQUESTS):
+        if max_active_requests < 1:
+            raise ValueError("max_active_requests must be positive")
+        self._request_slots = threading.BoundedSemaphore(max_active_requests)
+        super().__init__(server_address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            try:
+                request.settimeout(0.1)
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Connection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            self.shutdown_request(request)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
 
 class InvalidJsonValue(ValueError):
@@ -407,6 +445,7 @@ def main():
     parser = argparse.ArgumentParser(description="Local timestamped webhook receiver")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--max-active-requests", type=int, default=DEFAULT_MAX_ACTIVE_REQUESTS)
     parser.add_argument("--database", default="webhook-events.sqlite3")
     parser.add_argument("--timestamp-tolerance", type=int, default=DEFAULT_TIMESTAMP_TOLERANCE_SECONDS)
     parser.add_argument(
@@ -440,7 +479,9 @@ def main():
         parser.error("--timestamp-tolerance must be non-negative")
     if not math.isfinite(args.body_read_timeout) or args.body_read_timeout <= 0:
         parser.error("--body-read-timeout must be positive and finite")
-    server = ThreadingHTTPServer(
+    if args.max_active_requests < 1:
+        parser.error("--max-active-requests must be positive")
+    server = BoundedThreadingHTTPServer(
         (args.host, args.port),
         make_handler(
             keys,
@@ -448,6 +489,7 @@ def main():
             timestamp_tolerance_seconds=args.timestamp_tolerance,
             body_read_timeout_seconds=args.body_read_timeout,
         ),
+        max_active_requests=args.max_active_requests,
     )
     print(f"Listening on http://{args.host}:{args.port}/webhook", flush=True)
     try:
