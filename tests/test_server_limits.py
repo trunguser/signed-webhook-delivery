@@ -1,4 +1,5 @@
 import http.client
+import socket
 import threading
 import time
 import unittest
@@ -8,6 +9,58 @@ from webhook_receiver import BoundedThreadingHTTPServer
 
 
 class ServerLimitsTests(unittest.TestCase):
+    def test_silent_client_releases_request_slot_after_header_timeout(self):
+        entered = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                entered.set()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = BoundedThreadingHTTPServer(
+            ("127.0.0.1", 0), Handler,
+            max_active_requests=1,
+            header_read_timeout_seconds=0.5,
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        silent = socket.create_connection(("127.0.0.1", server.server_port), timeout=2)
+        try:
+            self.assertTrue(entered.wait(2))
+            probe = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                probe.request("GET", "/")
+                self.assertEqual(probe.getresponse().status, 503)
+            finally:
+                probe.close()
+            self.assertEqual(silent.recv(1), b"")
+
+            deadline = time.monotonic() + 2
+            while True:
+                probe = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                try:
+                    probe.request("GET", "/")
+                    status = probe.getresponse().status
+                finally:
+                    probe.close()
+                if status == 200 or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(status, 200)
+        finally:
+            silent.close()
+            server.shutdown()
+            server.server_close()
+            worker.join(2)
+
     def test_overload_is_rejected_and_capacity_recovers(self):
         entered = threading.Event()
         release = threading.Event()

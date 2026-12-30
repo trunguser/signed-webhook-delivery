@@ -104,6 +104,10 @@ When every slot is occupied, a newly accepted connection gets an empty `503`
 and closes without reading or persisting a delivery. The slot returns when its
 request thread exits. This is a per-process concurrency limit; an upstream
 connection or request-rate limit may still be needed for larger deployments.
+Before a request's headers are complete, a ten-second socket inactivity timeout
+(`--header-read-timeout`) closes clients that stop sending bytes and frees their
+slot. This timeout resets on each socket read; a client that keeps sending bytes
+slowly still needs an upstream absolute header deadline or connection limit.
 
 ## HTTP contract
 
@@ -490,6 +494,7 @@ python3 webhook_receiver.py --database webhook-events.sqlite3
 
 It listens on `127.0.0.1:8080` by default. `local-demo-only` is demonstration data, not a production secret.
 Set `--max-active-requests` to match the instance's thread and SQLite capacity.
+`--header-read-timeout` accepts positive, finite seconds and defaults to 10.
 
 To rotate keys, configure a JSON object with both the retiring and replacement
 keys, move senders to the replacement key ID, and remove the retiring key only
@@ -520,7 +525,8 @@ raw-HMAC primitive vector, HTTP behavior, duplicate security headers,
 conflicting request framing, required JSON media types, duplicate object keys,
 strict ASCII-decimal content lengths,
 non-standard numeric constants, shared event-identity validation, liveness and storage-backed readiness, payload
-limits, absolute slow-body deadlines, active-request overload and recovery, restart persistence,
+limits, absolute slow-body deadlines, active-request overload and recovery,
+silent-header timeout and slot recovery, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit,
 commit-before-acknowledgement behavior, independent component schema versions,
