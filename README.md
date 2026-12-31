@@ -104,10 +104,11 @@ When every slot is occupied, a newly accepted connection gets an empty `503`
 and closes without reading or persisting a delivery. The slot returns when its
 request thread exits. This is a per-process concurrency limit; an upstream
 connection or request-rate limit may still be needed for larger deployments.
-Before a request's headers are complete, a ten-second socket inactivity timeout
-(`--header-read-timeout`) closes clients that stop sending bytes and frees their
-slot. This timeout resets on each socket read; a client that keeps sending bytes
-slowly still needs an upstream absolute header deadline or connection limit.
+The receiver gives the request line and headers one absolute ten-second window
+by default (`--header-read-timeout`). Every socket receive uses only the
+remaining time, so a client sending one byte at a time cannot keep a slot
+indefinitely. The deadline ends after header parsing; the body has its own
+absolute deadline. An upstream connection limit may still be needed at scale.
 
 ## HTTP contract
 
@@ -527,7 +528,7 @@ conflicting request framing, required JSON media types, duplicate object keys,
 strict ASCII-decimal content lengths,
 non-standard numeric constants, shared event-identity validation, liveness and storage-backed readiness, payload
 limits, absolute slow-body deadlines, active-request overload and recovery,
-silent-header timeout and slot recovery, restart persistence,
+silent-header timeout, slow-header drips and slot recovery, restart persistence,
 event-ID conflicts, concurrent delivery, storage open/insert/read/commit
 failures, sanitized storage errors, retry after a failed commit,
 commit-before-acknowledgement behavior, independent component schema versions,
