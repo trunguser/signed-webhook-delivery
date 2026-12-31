@@ -715,8 +715,40 @@ class WebhookSenderTests(unittest.TestCase):
             [(1, None, "InvalidStoredDelivery")],
         )
 
+    def test_malformed_resolver_records_fail_delivery_without_stranding_lease(self):
+        for event_id, answer in (
+            ("evt-null-dns", None),
+            ("evt-dict-dns", [{"address": "8.8.8.8"}]),
+        ):
+            with self.subTest(event_id=event_id):
+                self.enqueue(event_id)
+                worker = DeliveryWorker(
+                    self.store,
+                    {"primary": self.secret},
+                    HttpTransport(
+                        {"https://example.test"},
+                        resolver=lambda host, port, *, type: answer,
+                    ),
+                    clock=lambda: 100,
+                )
+                self.assertEqual(worker.run_once(), RunResult.FAILED)
+                self.assertEqual(
+                    self.row("delivery", event_id),
+                    ("failed", 1, 0, None, "DestinationPolicyError"),
+                )
+                self.assertEqual(
+                    self.row("attempts", event_id),
+                    [(1, None, "DestinationPolicyError")],
+                )
+
     def test_transport_rejects_empty_and_malformed_resolution(self):
-        answers = ([], [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ())])
+        answers = (
+            [],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ())],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (134744072, 443))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("2606:4700:4700::1111", 443))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 444))],
+        )
         for answer in answers:
             with self.subTest(answer=answer):
                 transport = HttpTransport(

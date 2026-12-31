@@ -544,11 +544,29 @@ class HttpTransport:
             raise DestinationResolutionError(
                 "delivery destination resolution failed"
             ) from error
+        if not isinstance(records, (list, tuple)):
+            raise DestinationPolicyError(
+                "delivery destination resolution was invalid"
+            )
         addresses = []
         for record in records:
             try:
-                address = ipaddress.ip_address(record[4][0])
-            except (IndexError, TypeError, ValueError) as error:
+                if not isinstance(record, (list, tuple)) or len(record) != 5:
+                    raise ValueError("invalid resolver record")
+                sockaddr = record[4]
+                if (
+                    not isinstance(sockaddr, (list, tuple))
+                    or len(sockaddr) not in (2, 4)
+                    or not isinstance(sockaddr[0], str)
+                    or sockaddr[1] != port
+                    or record[1] != socket.SOCK_STREAM
+                ):
+                    raise ValueError("invalid resolver address")
+                address = ipaddress.ip_address(sockaddr[0])
+                expected_family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+                if record[0] != expected_family:
+                    raise ValueError("resolver address family mismatch")
+            except (TypeError, ValueError) as error:
                 raise DestinationPolicyError(
                     "delivery destination resolution was invalid"
                 ) from error
