@@ -436,6 +436,9 @@ and rejects the entire result if any address is loopback, private, link-local,
 reserved, multicast, or otherwise non-global. Resolver failure and empty or
 malformed answers also fail closed. Non-global addresses require a separate,
 explicit transport opt-in for controlled local development.
+Resolver results must use the address family, stream socket type, and requested
+port returned by `getaddrinfo`. Malformed records fail as a sanitized terminal
+destination-policy error, so a claimed delivery does not retain an active lease.
 
 The connection is opened against the validated numeric address rather than
 resolving the hostname a second time. If the first approved address is
