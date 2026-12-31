@@ -1,5 +1,6 @@
 """Minimal HTTP receiver for timestamped signed webhook deliveries."""
 import argparse
+import io
 import json
 import math
 import os
@@ -30,6 +31,26 @@ def _valid_read_timeout(value):
         and math.isfinite(value)
         and 0 < value <= MAX_READ_TIMEOUT_SECONDS
     )
+
+
+class _HeaderDeadlineReader(io.RawIOBase):
+    """Recompute the header budget before every socket receive, including slow drips."""
+
+    def __init__(self, connection, deadline):
+        super().__init__()
+        self._connection = connection
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("request header deadline exceeded")
+            self._connection.settimeout(remaining)
+        return self._connection.recv_into(buffer)
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -275,10 +296,22 @@ def make_handler(
     store = EventStore(database_path)
 
     class WebhookHandler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self._header_reader = None
+            timeout = getattr(self.server, "_header_read_timeout_seconds", None)
+            if timeout is not None:
+                self.rfile.close()
+                reader = _HeaderDeadlineReader(self.connection, time.monotonic() + timeout)
+                self.rfile = io.BufferedReader(reader)
+                self._header_reader = reader
+
         def parse_request(self):
             try:
                 return super().parse_request()
             finally:
+                if self._header_reader is not None:
+                    self._header_reader.deadline = None
                 self.connection.settimeout(None)
 
         def _read_body(self, size):

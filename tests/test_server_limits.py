@@ -1,14 +1,75 @@
 import http.client
 import socket
+import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 
-from webhook_receiver import BoundedThreadingHTTPServer
+from webhook_receiver import BoundedThreadingHTTPServer, make_handler
+from webhook_signature import sign_request
 
 
 class ServerLimitsTests(unittest.TestCase):
+    def test_slow_header_drip_cannot_hold_request_slot_past_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            handler = make_handler(b"test-secret", str(Path(directory) / "events.sqlite3"))
+            server = BoundedThreadingHTTPServer(
+                ("127.0.0.1", 0), handler,
+                max_active_requests=1,
+                header_read_timeout_seconds=0.5,
+            )
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            client = socket.create_connection(("127.0.0.1", server.server_port), timeout=1)
+            client.settimeout(1.2)
+            stop = threading.Event()
+
+            def drip():
+                while not stop.is_set():
+                    try:
+                        client.sendall(b"x")
+                    except OSError:
+                        break
+                    stop.wait(0.03)
+
+            sender = threading.Thread(target=drip, daemon=True)
+            sender.start()
+            try:
+                try:
+                    closed = client.recv(1) == b""
+                except ConnectionResetError:
+                    closed = True
+                self.assertTrue(closed)
+
+                body = b'{"id":"evt-after-header-timeout"}'
+                timestamp = int(time.time())
+                headers = {
+                    "Content-Type": "application/json",
+                    "X-Webhook-Timestamp": str(timestamp),
+                    "X-Hub-Signature-256": sign_request(b"test-secret", body, timestamp),
+                }
+                deadline = time.monotonic() + 2
+                while True:
+                    probe = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=1)
+                    try:
+                        probe.request("POST", "/webhook", body, headers)
+                        status = probe.getresponse().status
+                    finally:
+                        probe.close()
+                    if status == 200 or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(status, 200)
+            finally:
+                stop.set()
+                sender.join(1)
+                client.close()
+                server.shutdown()
+                server.server_close()
+                worker.join(1)
+
     def test_excessive_header_timeout_is_rejected_by_server(self):
         with self.assertRaises(ValueError):
             BoundedThreadingHTTPServer(
