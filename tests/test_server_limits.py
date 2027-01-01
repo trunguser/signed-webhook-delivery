@@ -12,6 +12,44 @@ from webhook_signature import sign_request
 
 
 class ServerLimitsTests(unittest.TestCase):
+    def test_timeout_setup_error_closes_connection_and_releases_slot(self):
+        class FailingTimeoutSocket:
+            def __init__(self, connection, error):
+                self.connection = connection
+                self.error = error
+
+            def settimeout(self, _timeout):
+                raise self.error
+
+            def shutdown(self, how):
+                self.connection.shutdown(how)
+
+            def close(self):
+                self.connection.close()
+
+        for error in (OSError("socket unavailable"), OverflowError("timeout overflow")):
+            with self.subTest(error=type(error).__name__):
+                server = BoundedThreadingHTTPServer(
+                    ("127.0.0.1", 0), BaseHTTPRequestHandler,
+                    max_active_requests=1,
+                )
+                connection, peer = socket.socketpair()
+                request = FailingTimeoutSocket(connection, error)
+                peer.settimeout(1)
+                self.assertTrue(server._request_slots.acquire(blocking=False))
+                recovered = False
+                try:
+                    server.process_request_thread(request, ("127.0.0.1", 1))
+                    self.assertEqual(peer.recv(1), b"")
+                    recovered = server._request_slots.acquire(blocking=False)
+                    self.assertTrue(recovered)
+                finally:
+                    if recovered:
+                        server._request_slots.release()
+                    request.close()
+                    peer.close()
+                    server.server_close()
+
     def test_slow_header_drip_cannot_hold_request_slot_past_deadline(self):
         with tempfile.TemporaryDirectory() as directory:
             handler = make_handler(b"test-secret", str(Path(directory) / "events.sqlite3"))
@@ -70,12 +108,13 @@ class ServerLimitsTests(unittest.TestCase):
                 server.server_close()
                 worker.join(1)
 
-    def test_excessive_header_timeout_is_rejected_by_server(self):
-        with self.assertRaises(ValueError):
-            BoundedThreadingHTTPServer(
-                ("127.0.0.1", 0), BaseHTTPRequestHandler,
-                header_read_timeout_seconds=1e10,
-            )
+    def test_invalid_header_timeout_is_rejected_by_server(self):
+        for value in (0, -1, True, "1", float("nan"), float("inf"), 60.1, 1e10):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                BoundedThreadingHTTPServer(
+                    ("127.0.0.1", 0), BaseHTTPRequestHandler,
+                    header_read_timeout_seconds=value,
+                )
 
     def test_silent_client_releases_request_slot_after_header_timeout(self):
         entered = threading.Event()

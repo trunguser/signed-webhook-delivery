@@ -91,7 +91,11 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
     def process_request_thread(self, request, client_address):
         try:
-            request.settimeout(self._header_read_timeout_seconds)
+            try:
+                request.settimeout(self._header_read_timeout_seconds)
+            except (OSError, OverflowError):
+                self.shutdown_request(request)
+                return
             super().process_request_thread(request, client_address)
         finally:
             self._request_slots.release()
