@@ -601,6 +601,23 @@ class WebhookSenderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "not allowlisted"):
                     policy.validate(url)
 
+    def test_destination_policy_rejects_ambiguous_url_normalization(self):
+        policy = DestinationPolicy({"https://example.test"})
+        for url in (
+            "https://example.test:0/webhook",
+            "https://examp\nle.test/webhook",
+            "https://example.test/\twebhook",
+            "https://example.test/webhook\x7f",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(DestinationPolicyError):
+                    policy.validate(url)
+
+        for origin in ("https://example.test:0", "https://examp\nle.test"):
+            with self.subTest(origin=origin):
+                with self.assertRaises(DestinationPolicyError):
+                    DestinationPolicy({origin})
+
     def test_destination_policy_rejects_non_origin_configuration(self):
         for origin in (
             "https://example.test/webhook",
