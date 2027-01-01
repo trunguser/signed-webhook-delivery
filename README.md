@@ -420,6 +420,9 @@ followed, preventing authentication headers from crossing into another origin.
 The production transport requires HTTPS, rejects URL userinfo and fragment
 delimiters even when their values are empty, uses a bounded timeout, and reads
 only a bounded response prefix.
+The outbound exchange timeout must be greater than zero and at most 60 seconds
+for both `DeliveryWorker` and direct `HttpTransport.post` calls. Invalid values
+fail before a delivery is claimed or DNS resolution begins.
 
 A transport result must be an integer HTTP status from 100 through 599. A
 contract-violating result is recorded as the bounded terminal code

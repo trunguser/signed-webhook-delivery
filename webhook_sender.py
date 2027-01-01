@@ -35,6 +35,16 @@ from webhook_worker import (
 
 RETRYABLE_STATUS = {408, 425, 429}
 MAX_DELIVERY_BODY_BYTES = 64 * 1024
+MAX_EXCHANGE_TIMEOUT_SECONDS = 60
+
+
+def _valid_exchange_timeout(value):
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and 0 < value <= MAX_EXCHANGE_TIMEOUT_SECONDS
+        and math.isfinite(value)
+    )
 
 
 class DestinationPolicyError(ValueError):
@@ -62,6 +72,8 @@ class ExchangeDeadline:
         self.clock = clock
         self.deadline = None
         if timeout not in (None, socket._GLOBAL_DEFAULT_TIMEOUT):
+            if not _valid_exchange_timeout(timeout):
+                raise ValueError("exchange timeout must be between 0 and 60 seconds")
             self.deadline = self._clock_seconds() + timeout
 
     def _clock_seconds(self):
@@ -585,6 +597,8 @@ class HttpTransport:
         return tuple(str(address) for address in addresses)
 
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
+        if not _valid_exchange_timeout(timeout):
+            raise ValueError("exchange timeout must be between 0 and 60 seconds")
         parsed = self.policy.validate(url)
         deadline = ExchangeDeadline(timeout, self.monotonic_clock)
         addresses = self._resolve_addresses(parsed)
@@ -620,13 +634,8 @@ class DeliveryWorker:
     def __init__(self, store, keyring, transport, *, retry_policy=None,
                  timeout_seconds=10, lease_seconds=30, clock=time.time,
                  random_source=__import__("random").random):
-        if (
-            isinstance(timeout_seconds, bool)
-            or not isinstance(timeout_seconds, (int, float))
-            or not math.isfinite(timeout_seconds)
-            or timeout_seconds <= 0
-        ):
-            raise ValueError("timeout_seconds must be positive and finite")
+        if not _valid_exchange_timeout(timeout_seconds):
+            raise ValueError("timeout_seconds must be between 0 and 60 seconds")
         if (
             isinstance(lease_seconds, bool)
             or not isinstance(lease_seconds, int)
