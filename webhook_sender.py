@@ -612,6 +612,14 @@ class HttpTransport:
         if not _valid_exchange_timeout(timeout):
             raise ValueError("exchange timeout must be between 0 and 60 seconds")
         parsed = self.policy.validate(url)
+        if any(
+            isinstance(name, (str, bytes))
+            and name.lower() in ("host", b"host")
+            for name in headers
+        ):
+            raise DestinationPolicyError(
+                "caller must not override the delivery Host header"
+            )
         deadline = ExchangeDeadline(timeout, self.monotonic_clock)
         addresses = self._resolve_addresses(parsed)
         deadline.remaining(timeout)
