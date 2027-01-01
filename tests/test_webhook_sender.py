@@ -315,6 +315,43 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
         self.assertEqual(self.row("delivery"), ("queued", 1, 110, 503, None))
 
+    def test_unexpected_transport_error_is_bounded_and_does_not_strand_lease(self):
+        self.enqueue("evt-adapter-error")
+        clock_values = iter((100, 100, 110, 110))
+        transport = FakeTransport([
+            RuntimeError("secret adapter diagnostic"),
+            RuntimeError("secret adapter diagnostic"),
+        ])
+        worker = DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            transport,
+            retry_policy=RetryPolicy(
+                max_attempts=2,
+                base_delay_seconds=10,
+                max_delay_seconds=10,
+                jitter_ratio=0,
+            ),
+            clock=lambda: next(clock_values),
+            random_source=lambda: 0.5,
+        )
+
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(
+            self.row("delivery", "evt-adapter-error"),
+            ("queued", 1, 110, None, "UnexpectedTransportError"),
+        )
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(
+            self.row("delivery", "evt-adapter-error"),
+            ("failed", 2, 0, None, "UnexpectedTransportError"),
+        )
+        self.assertEqual(
+            self.row("attempts", "evt-adapter-error"),
+            [(1, None, "UnexpectedTransportError"),
+             (2, None, "UnexpectedTransportError")],
+        )
+
     def test_retry_delay_starts_when_network_attempt_finishes(self):
         self.enqueue()
         clock_values = iter((100, 130))

@@ -417,6 +417,10 @@ fails as `UnknownKeyId` without making a network request.
 The sender accepts `2xx` as success; retries `408`, `425`, `429`, `5xx`, and
 network timeouts; and treats other responses as permanent. Redirects are not
 followed, preventing authentication headers from crossing into another origin.
+An unexpected ordinary exception from an injected transport is recorded as the
+fixed retryable code `UnexpectedTransportError`. The worker finishes the claimed
+attempt within its retry budget without persisting the exception message or
+leaving the delivery leased.
 The production transport requires HTTPS, rejects URL userinfo and fragment
 delimiters even when their values are empty, uses a bounded timeout, and reads
 only a bounded response prefix.

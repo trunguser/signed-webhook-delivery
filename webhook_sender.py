@@ -711,6 +711,13 @@ class DeliveryWorker:
             return self._retry_or_fail(
                 delivery, completed_at, error_code=type(error).__name__
             )
+        except Exception:
+            completed_at = self._completion_time(delivery, now)
+            if completed_at is None:
+                return RunResult.FAILED
+            return self._retry_or_fail(
+                delivery, completed_at, error_code="UnexpectedTransportError"
+            )
         completed_at = self._completion_time(delivery, now)
         if completed_at is None:
             return RunResult.FAILED
