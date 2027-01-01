@@ -423,6 +423,11 @@ only a bounded response prefix.
 The outbound exchange timeout must be greater than zero and at most 60 seconds
 for both `DeliveryWorker` and direct `HttpTransport.post` calls. Invalid values
 fail before a delivery is claimed or DNS resolution begins.
+`DeliveryWorker` also requires its integer lease duration to exceed the exchange
+timeout; otherwise a second worker could recover the same delivery while the
+first exchange is still within its configured budget. This prevents a known
+configuration overlap, but synchronous DNS resolution and clock changes can
+still outlast a lease. Destinations must retain their own idempotency boundary.
 
 A transport result must be an integer HTTP status from 100 through 599. A
 contract-violating result is recorded as the bounded terminal code
