@@ -642,6 +642,8 @@ class DeliveryWorker:
             or lease_seconds < 1
         ):
             raise ValueError("lease_seconds must be a positive integer")
+        if lease_seconds <= timeout_seconds:
+            raise ValueError("lease_seconds must exceed timeout_seconds")
         self.store = store
         self.keyring = dict(keyring)
         if not self.keyring:

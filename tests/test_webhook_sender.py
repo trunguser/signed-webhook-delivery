@@ -233,6 +233,30 @@ class WebhookSenderTests(unittest.TestCase):
                 lease_seconds=1.5,
             )
 
+    def test_delivery_lease_must_outlast_exchange_timeout(self):
+        self.enqueue("evt-invalid-lease")
+        for timeout, lease in ((10, 10), (10.5, 10), (60, 30)):
+            with self.subTest(timeout=timeout, lease=lease):
+                with self.assertRaisesRegex(ValueError, "lease"):
+                    DeliveryWorker(
+                        self.store,
+                        {"primary": self.secret},
+                        FakeTransport([]),
+                        timeout_seconds=timeout,
+                        lease_seconds=lease,
+                    )
+        self.assertEqual(
+            self.row("delivery", "evt-invalid-lease"),
+            ("queued", 0, 0, None, None),
+        )
+        DeliveryWorker(
+            self.store,
+            {"primary": self.secret},
+            FakeTransport([]),
+            timeout_seconds=10.5,
+            lease_seconds=11,
+        )
+
     def test_claim_rejects_timestamps_outside_sqlite_integer_range(self):
         self.enqueue()
         for now in (2**63 - 1, 2**63):
