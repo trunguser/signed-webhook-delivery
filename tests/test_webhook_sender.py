@@ -1132,6 +1132,80 @@ class WebhookSenderTests(unittest.TestCase):
                         )
                     resolver.assert_not_called()
 
+    def test_transport_rejects_caller_body_framing_before_resolution(self):
+        for scheme in ("https", "http"):
+            for header_name in (
+                "Content-Length", "cOnTeNt-LeNgTh", b"CONTENT-LENGTH",
+                "Transfer-Encoding", "tRaNsFeR-eNcOdInG", b"TRANSFER-ENCODING",
+            ):
+                with self.subTest(scheme=scheme, header_name=header_name):
+                    resolver = Mock()
+                    transport = HttpTransport(
+                        {f"{scheme}://example.test"},
+                        allow_http=scheme == "http",
+                        resolver=resolver,
+                    )
+                    with self.assertRaisesRegex(ValueError, "framing header"):
+                        transport.post(
+                            f"{scheme}://example.test/webhook",
+                            b"{}",
+                            {header_name: "1"},
+                            2,
+                        )
+                    resolver.assert_not_called()
+
+    def test_transport_frames_body_from_its_actual_bytes(self):
+        received = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers["Content-Length"])
+                received.append((
+                    self.headers.get_all("Content-Length"),
+                    self.headers.get("Transfer-Encoding"),
+                    self.rfile.read(length),
+                ))
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_port
+
+        def resolver(host, requested_port, *, type):
+            self.assertEqual((host, requested_port), ("127.0.0.1", port))
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, requested_port)),
+            ]
+
+        transport = HttpTransport(
+            {f"http://127.0.0.1:{port}"},
+            allow_http=True,
+            allow_non_global_addresses=True,
+            resolver=resolver,
+        )
+        body = b'{"id":"evt-framing"}'
+        try:
+            self.assertEqual(
+                transport.post(
+                    f"http://127.0.0.1:{port}/webhook",
+                    body,
+                    {"Content-Type": "application/json"},
+                    2,
+                ),
+                204,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(1)
+        self.assertEqual(received, [([str(len(body))], None, body)])
+
     def test_dns_resolution_consumes_the_exchange_timeout_budget(self):
         class Clock:
             value = 0
