@@ -995,6 +995,43 @@ class WebhookSenderTests(unittest.TestCase):
         self.assertTrue(raw_sockets[0].closed)
         self.assertFalse(raw_sockets[1].closed)
 
+    def test_pinned_https_closes_raw_socket_on_unexpected_setup_error(self):
+        for failing_step in ("settimeout", "wrap_socket"):
+            with self.subTest(failing_step=failing_step):
+                class RawSocket:
+                    closed = False
+
+                    def settimeout(self, timeout):
+                        if failing_step == "settimeout":
+                            raise ValueError("invalid socket timeout")
+
+                    def close(self):
+                        self.closed = True
+
+                class Context:
+                    verify_mode = ssl.CERT_REQUIRED
+                    check_hostname = True
+                    post_handshake_auth = None
+
+                    def wrap_socket(self, sock, *, server_hostname):
+                        raise ValueError("invalid TLS context")
+
+                raw_socket = RawSocket()
+                connector = Mock(return_value=raw_socket)
+                connection = PinnedHTTPSConnection(
+                    "hooks.example.test",
+                    443,
+                    ("93.184.216.34", "93.184.216.35"),
+                    timeout=2,
+                    connector=connector,
+                    context=Context(),
+                )
+
+                with self.assertRaises(ValueError):
+                    connection.connect()
+                self.assertTrue(raw_socket.closed)
+                connector.assert_called_once()
+
     def test_pinned_failover_shares_one_connection_timeout_budget(self):
         calls = []
         clock_values = iter((100, 100, 103, 105))

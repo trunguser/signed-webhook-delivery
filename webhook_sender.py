@@ -510,13 +510,15 @@ class PinnedHTTPSConnection(PinnedConnectionMixin, http.client.HTTPSConnection):
                     tls_socket, self.exchange_deadline
                 )
                 return
-            except OSError as error:
-                last_error = error
+            except Exception as error:
                 if raw_socket is not None:
                     try:
                         raw_socket.close()
                     except OSError:
                         pass
+                if not isinstance(error, OSError):
+                    raise
+                last_error = error
         if last_error is None:
             raise OSError("no validated delivery addresses")
         raise last_error

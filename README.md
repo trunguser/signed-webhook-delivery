@@ -461,6 +461,8 @@ order. For HTTPS, certificate verification and SNI retain the original hostname;
 HTTP Host semantics are also based on that hostname. Direct HTTPS delivery also
 tries the next validated address when a TLS handshake fails, closes the failed
 raw socket, and keeps every attempt inside the same absolute timeout budget.
+Unexpected socket or TLS setup errors also close the opened raw socket before
+propagating; only network errors trigger address failover.
 
 This closes the resolver-to-connect check-to-use interval inside this process,
 but it does not replace network-layer egress policy. A compromised resolver can
