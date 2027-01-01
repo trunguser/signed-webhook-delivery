@@ -1113,6 +1113,25 @@ class WebhookSenderTests(unittest.TestCase):
         )
         self.assertTrue(instances[0].response.closed)
 
+    def test_transport_rejects_caller_host_header_before_resolution(self):
+        for scheme in ("https", "http"):
+            for header_name in ("Host", "hOsT", b"HOST"):
+                with self.subTest(scheme=scheme, header_name=header_name):
+                    resolver = Mock()
+                    transport = HttpTransport(
+                        {f"{scheme}://example.test"},
+                        allow_http=scheme == "http",
+                        resolver=resolver,
+                    )
+                    with self.assertRaisesRegex(ValueError, "Host header"):
+                        transport.post(
+                            f"{scheme}://example.test/webhook",
+                            b"{}",
+                            {header_name: "other.test"},
+                            2,
+                        )
+                    resolver.assert_not_called()
+
     def test_dns_resolution_consumes_the_exchange_timeout_budget(self):
         class Clock:
             value = 0

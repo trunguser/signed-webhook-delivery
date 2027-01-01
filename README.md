@@ -458,7 +458,9 @@ The connection is opened against the validated numeric address rather than
 resolving the hostname a second time. If the first approved address is
 unavailable, the transport tries the remaining approved addresses in resolver
 order. For HTTPS, certificate verification and SNI retain the original hostname;
-HTTP Host semantics are also based on that hostname. Direct HTTPS delivery also
+HTTP Host semantics are also based on that hostname. The transport rejects a
+caller-supplied `Host` header before DNS resolution, so request routing cannot
+be changed independently of the approved destination. Direct HTTPS delivery
 tries the next validated address when a TLS handshake fails, closes the failed
 raw socket, and keeps every attempt inside the same absolute timeout budget.
 Unexpected socket or TLS setup errors also close the opened raw socket before
