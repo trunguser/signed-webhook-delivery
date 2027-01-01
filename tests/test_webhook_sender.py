@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sqlite_schema import SQLITE_MAX_INTEGER
 from webhook_sender import (
@@ -245,7 +245,10 @@ class WebhookSenderTests(unittest.TestCase):
         )
 
     def test_delivery_worker_rejects_invalid_exchange_timeout(self):
-        invalid_timeouts = (0, -1, True, float("nan"), float("inf"), "1")
+        invalid_timeouts = (
+            0, -1, True, float("nan"), float("inf"), "1", 60.1, 1e10,
+            10**1000,
+        )
         for timeout_seconds in invalid_timeouts:
             with self.subTest(timeout_seconds=timeout_seconds):
                 with self.assertRaises(ValueError):
@@ -255,6 +258,19 @@ class WebhookSenderTests(unittest.TestCase):
                         FakeTransport([]),
                         timeout_seconds=timeout_seconds,
                     )
+
+    def test_transport_rejects_excessive_timeout_before_resolution(self):
+        resolver = Mock()
+        transport = HttpTransport({"https://example.test"}, resolver=resolver)
+        for timeout in (None, 60.1, 1e10, 10**1000):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                transport.post("https://example.test/webhook", b"{}", {}, timeout)
+        resolver.assert_not_called()
+
+    def test_exchange_deadline_rejects_excessive_numeric_timeout(self):
+        for timeout in (60.1, 1e10, 10**1000):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                ExchangeDeadline(timeout)
 
     def test_success_signs_request_and_records_history(self):
         body = self.enqueue()
