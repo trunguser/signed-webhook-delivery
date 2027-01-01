@@ -395,6 +395,10 @@ class DestinationPolicy:
             raise DestinationPolicyError(
                 "delivery URL must be a non-empty trimmed string"
             )
+        if any(ord(character) < 32 or ord(character) == 127 for character in url):
+            raise DestinationPolicyError(
+                "delivery URL must not contain control characters"
+            )
         parsed = self._parse(url)
         schemes = {"https", "http"} if self.allow_http else {"https"}
         if parsed.scheme not in schemes or not parsed.hostname:
@@ -412,12 +416,18 @@ class DestinationPolicy:
             raise DestinationPolicyError(
                 "delivery URL contains an invalid host or port"
             ) from error
+        if port == 0:
+            raise DestinationPolicyError(
+                "delivery URL contains an invalid host or port"
+            )
         if require_origin_only and (
             parsed.path not in ("", "/") or parsed.query
         ):
             raise DestinationPolicyError("allowed destination must be an origin")
         default_port = 443 if parsed.scheme == "https" else 80
-        return parsed.scheme, parsed.hostname.lower(), port or default_port
+        return parsed.scheme, parsed.hostname.lower(), (
+            default_port if port is None else port
+        )
 
     @staticmethod
     def _parse(url: str):

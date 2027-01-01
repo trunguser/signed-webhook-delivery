@@ -442,6 +442,8 @@ or leaving a claimed delivery leased after a comparison error.
 `HttpTransport` is default-deny. Its operator supplies an explicit set of
 allowed origins, and every delivery must match the approved scheme, host, and
 effective port exactly. Paths and queries may vary within an approved origin.
+Explicit port zero and ASCII control characters are rejected before URL parsing
+and origin matching, including in operator-configured origins.
 HTTP requires a separate local-development opt-in as well as an allowlisted
 origin. Before opening a connection, the transport resolves the approved host
 and rejects the entire result if any address is loopback, private, link-local,
