@@ -297,6 +297,23 @@ class WebhookSenderTests(unittest.TestCase):
             with self.subTest(timeout=timeout), self.assertRaises(ValueError):
                 ExchangeDeadline(timeout)
 
+    def test_due_recovery_precedes_fresh_backlog(self):
+        self.enqueue("z-retry")
+        first = self.store.claim_next(now=100, lease_seconds=10)
+        self.store.finish_attempt(first, 100, status=503, retry_at=110)
+        self.enqueue("z-expired")
+        self.store.claim_next(now=102, lease_seconds=10)
+        for event_id in ("a", "b", "c", "d"):
+            self.enqueue(event_id)
+
+        def take(now):
+            return self.store.claim_next(now=now, lease_seconds=30).event_id
+
+        self.assertEqual(take(109), "a")
+        self.assertEqual(take(112), "z-retry")
+        self.assertEqual(take(112), "z-expired")
+        self.assertEqual(take(112), "b")
+
     def test_ignored_delivery_claim_stops_before_transport(self):
         self.enqueue()
         worker, transport = self.worker([204])
