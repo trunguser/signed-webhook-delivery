@@ -340,6 +340,11 @@ retry-scheduled, and terminally failed executions. Retries use capped
 exponential backoff with symmetric jitter. The attempt budget is checked before
 another retry is scheduled, preventing poison messages from cycling forever.
 
+Handlers must finish synchronously. The worker rejects coroutine functions
+at construction. If a wrapper returns an awaitable after a claim, the worker
+closes native coroutines and handles the result as a `TypeError` under the
+usual retry budget. It does not run an event loop or cancel scheduled tasks.
+
 The processing clock is validated before a job is claimed. A non-callable
 clock fails worker construction, while boolean, negative, non-numeric, and
 non-finite samples fail the run without changing queue state. This keeps an
