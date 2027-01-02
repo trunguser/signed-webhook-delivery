@@ -144,10 +144,12 @@ class EventStore:
                 (event_id, digest),
             )
             if cursor.rowcount == 1:
-                connection.execute(
+                job = connection.execute(
                     "INSERT INTO processing_jobs (event_id, body) VALUES (?, ?)",
                     (event_id, body),
                 )
+                if job.rowcount != 1:
+                    raise sqlite3.DatabaseError("processing job was not inserted")
                 return "new"
             stored = connection.execute(
                 """
@@ -195,7 +197,7 @@ class EventStore:
                 or attempt_count >= SQLITE_MAX_INTEGER
             )
             if invalid_stored_job:
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE processing_jobs
                     SET state = 'failed', available_at = 0,
@@ -208,7 +210,7 @@ class EventStore:
             else:
                 # Retention can reset attempt_count by deleting the prior receipt.
                 claim_token = secrets.token_bytes(16)
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE processing_jobs
                     SET state = 'processing', attempt_count = attempt_count + 1,
@@ -217,6 +219,8 @@ class EventStore:
                     """,
                     (lease_until, claim_token, event_id),
                 )
+            if updated.rowcount != 1:
+                raise sqlite3.DatabaseError("claim transition was not recorded")
         if invalid_stored_job:
             raise InvalidStoredProcessingJobError(
                 "processing job attempt count is invalid"
@@ -306,14 +310,18 @@ class EventStore:
                 (before, limit),
             ).fetchall()
             event_ids = [row[0] for row in rows]
-            connection.executemany(
+            deleted = connection.executemany(
                 "DELETE FROM processing_jobs WHERE event_id = ?",
                 ((event_id,) for event_id in event_ids),
             )
-            connection.executemany(
+            if deleted.rowcount != len(event_ids):
+                raise sqlite3.DatabaseError("incomplete retention delete")
+            deleted = connection.executemany(
                 "DELETE FROM received_events WHERE event_id = ?",
                 ((event_id,) for event_id in event_ids),
             )
+            if deleted.rowcount != len(event_ids):
+                raise sqlite3.DatabaseError("incomplete retention delete")
         return len(event_ids)
 
     def check_ready(self) -> None:

@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -108,6 +109,44 @@ class StorageFailureTests(unittest.TestCase):
             "storage-test-secret",
         ):
             self.assertNotIn(sensitive, body)
+
+    def test_ignored_claim_and_cleanup_do_not_report_success(self):
+        store = EventStore(self.database_path)
+        self.assertEqual(self.request("evt-retain"), (200, b"accepted"))
+        with closing(sqlite3.connect(self.database_path)) as db:
+            db.execute("""
+                CREATE TRIGGER skip_claim BEFORE UPDATE ON processing_jobs
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            with self.subTest("claim"), self.assertRaises(sqlite3.DatabaseError):
+                store.claim_next(now=100)
+            db.execute("DROP TRIGGER skip_claim")
+            claim = store.claim_next(now=101)
+            self.assertEqual(claim.attempt_count, 1)
+            self.assertTrue(store.complete(claim))
+            db.execute("""
+                CREATE TRIGGER skip_cleanup BEFORE DELETE ON received_events
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            with self.subTest("cleanup"), self.assertRaises(sqlite3.DatabaseError):
+                store.purge_terminal(before=253402300799)
+            self.assertEqual(self.request("evt-retain"), (200, b"duplicate"))
+            db.execute("DROP TRIGGER skip_cleanup")
+            self.assertEqual(store.purge_terminal(before=253402300799), 1)
+
+    def test_ignored_job_insert_rolls_back_receipt(self):
+        with closing(sqlite3.connect(self.database_path)) as db:
+            db.execute("""
+                CREATE TRIGGER skip_job BEFORE INSERT ON processing_jobs
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            self.assert_sanitized_storage_error(self.request("evt-job"))
+            for table in ("received_events", "processing_jobs"):
+                self.assertIsNone(db.execute(f"SELECT 1 FROM {table}").fetchone())
+            db.execute("DROP TRIGGER skip_job")
+        self.assertEqual(self.request("evt-job"), (200, b"accepted"))
+        self.assertEqual(self.request("evt-job"), (200, b"duplicate"))
+        self.assertEqual(self.request("evt-job", 1), (409, b"event id conflict"))
 
     def test_ignored_insert_without_matching_receipt_returns_503(self):
         self.assertEqual(self.request("evt-first"), (200, b"accepted"))
