@@ -1154,6 +1154,22 @@ class WebhookSenderTests(unittest.TestCase):
                         )
                     resolver.assert_not_called()
 
+    def test_transport_requires_immutable_body_bytes_before_resolution(self):
+        for body in ("{}", bytearray(b"{}"), [b"{", b"}"], None):
+            with self.subTest(body=body):
+                resolver = Mock()
+                transport = HttpTransport(
+                    {"https://example.test"}, resolver=resolver
+                )
+                with self.assertRaisesRegex(TypeError, "body must be bytes"):
+                    transport.post(
+                        "https://example.test/webhook",
+                        body,
+                        {"Content-Type": "application/json"},
+                        2,
+                    )
+                resolver.assert_not_called()
+
     def test_transport_frames_body_from_its_actual_bytes(self):
         received = []
 

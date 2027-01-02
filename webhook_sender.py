@@ -611,6 +611,8 @@ class HttpTransport:
     def post(self, url: str, body: bytes, headers: dict, timeout: float) -> int:
         if not _valid_exchange_timeout(timeout):
             raise ValueError("exchange timeout must be between 0 and 60 seconds")
+        if not isinstance(body, bytes):
+            raise TypeError("delivery body must be bytes")
         parsed = self.policy.validate(url)
         for name in headers:
             if not isinstance(name, (str, bytes)):
