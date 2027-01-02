@@ -273,12 +273,14 @@ stateDiagram-v2
 ```
 
 Only one SQLite transaction can claim a job at a time. `attempt_count` increases
-on each claim, including recovery after a worker crash, and acts as a monotonic
-fencing generation. Completion, retry, and failure transitions must match the
-generation that obtained the lease. If an expired claim finishes after another
-worker has recovered the job, its state transition is rejected. The outbound
-delivery store applies the same rule and records an attempt only after ownership
-has been verified inside the transaction. If the next outbound attempt number
+on each claim, including recovery after a worker crash. The counter starts
+over when a purged ID is accepted again. Each processing claim also gets a
+fresh 128-bit random token in the same transaction. Pass the returned
+`ProcessingJob` to `complete` or `fail`. Completion, retry, and failure must
+match both the attempt and the token, even for identical replayed bodies.
+Once another worker recovers a job, the expired claim cannot change it.
+The outbound delivery store checks its attempt generation and records an
+attempt only after verifying ownership inside the transaction. If the next outbound attempt number
 already exists in audit history, the store terminalizes the delivery as
 `InvalidAttemptHistory` before transport instead of risking an unrecorded or
 repeated send. Both stores reject a lease whose clock
@@ -509,14 +511,19 @@ Each SQLite component records its own schema version in
 `component_schema_versions`. On startup it checks every required table,
 column declaration, nullability contract, primary key and its binary collation,
 and required receipt-to-job foreign key before registering or accepting that
-version. A compatible unversioned database is adopted as version 1; a partial schema,
+version. Compatible unversioned tables are adopted by layout. A partial schema,
 changed primary key, missing relationship, or unsupported component version
 fails closed. Runtime foreign-key enforcement
 cannot restore a relationship that is absent from the schema. The receipt and
 outbound components can coexist in one file without sharing a single global
-version number. This is a compatibility gate, not a migration framework:
-a future schema change must provide an explicit, tested migration before its
-version is advanced.
+version number.
+
+Stop all old workers before deploying this change. Opening the event store
+(including via the cleanup CLI) upgrades version 1 to 2 in one immediate
+transaction, adding a nullable claim token. The delivery store stays at
+version 1. Existing leases keep their deadlines and can be reclaimed on
+expiry. Old workers lack the token check and must not run alongside the new
+ones. Older receivers cannot reopen the upgraded database.
 
 ## Run locally
 
@@ -632,7 +639,7 @@ The receiver rejects modified bodies without a valid signature and acknowledges 
 It does **not** yet provide:
 
 - automatic retention scheduling and physical secure deletion;
-- automatic database migrations or downgrade support;
+- a general database migration framework or downgrade support;
 - distributed deduplication across multiple receiver nodes;
 - HTTPS termination, external secret management, or production deployment hardening;
 - network-layer egress enforcement or a guarantee that an allowlisted hostname's

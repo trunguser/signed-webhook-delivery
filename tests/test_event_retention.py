@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from event_store import EventStore
@@ -94,6 +95,36 @@ class EventRetentionTests(unittest.TestCase):
         self.assertTrue(self.store.complete(self.store.claim_next(now=1000)))
         self.assertEqual(self.store.purge_terminal(before=200), 1)
         self.assertEqual(self.store.record("evt-reused", body), "new")
+
+    def test_reused_id_rejects_stale_claim_after_purge(self):
+        other = EventStore(self.database_path)
+        for action in ("complete", "retry", "fail"):
+            with self.subTest(action=action):
+                body = b'{"id":"' + action.encode() + b'"}'
+                self.assertEqual(self.store.record(action, body), "new")
+                self.set_received_at(action, 100)
+                stale = self.store.claim_next(now=100, lease_seconds=10)
+                recovered = other.claim_next(now=110)
+                self.assertTrue(other.complete(recovered))
+                self.assertEqual(other.purge_terminal(before=200), 1)
+
+                self.assertEqual(other.record(action, body), "new")
+                current = other.claim_next(now=300)
+                self.assertEqual(current.attempt_count, stale.attempt_count)
+                if action == "complete":
+                    changed = self.store.complete(stale)
+                elif action == "retry":
+                    changed = self.store.fail(stale, "late", retry_at=400)
+                else:
+                    changed = self.store.fail(stale, "late")
+                self.assertFalse(changed)
+                with closing(sqlite3.connect(self.database_path)) as connection:
+                    row = connection.execute(
+                        "SELECT state, body, lease_until, last_error "
+                        "FROM processing_jobs WHERE event_id = ?", (action,)
+                    ).fetchone()
+                self.assertEqual(row, ("processing", body, 330, None))
+                self.assertTrue(other.complete(current))
 
     def test_rejects_invalid_cleanup_bounds(self):
         for before in (-1, True, 1.5, "100", SQLITE_MAX_UNIXEPOCH + 1):

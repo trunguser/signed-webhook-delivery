@@ -1,9 +1,10 @@
 """Durable, atomic event deduplication backed by SQLite."""
 
 import hashlib
+import secrets
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from event_identity import validate_event_id
 from sqlite_schema import (
@@ -20,6 +21,7 @@ class ProcessingJob:
     event_id: str
     body: bytes
     attempt_count: int
+    claim_token: bytes | None = field(default=None, repr=False)
 
 
 class InvalidStoredProcessingJobError(RuntimeError):
@@ -45,6 +47,7 @@ class EventStore:
 
     def _initialize(self):
         with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS received_events (
@@ -64,14 +67,20 @@ class EventStore:
                     attempt_count INTEGER NOT NULL DEFAULT 0,
                     available_at INTEGER NOT NULL DEFAULT 0,
                     lease_until INTEGER,
-                    last_error TEXT
+                    last_error TEXT,
+                    claim_token BLOB
                 )
                 """
+            )
+            # Validate the existing layout and version before upgrading either.
+            has_token = any(
+                row[1] == "claim_token"
+                for row in connection.execute("PRAGMA table_info(processing_jobs)")
             )
             ensure_component_schema(
                 connection,
                 "event_store",
-                1,
+                2 if has_token else 1,
                 {
                     "received_events": {
                         "event_id": "TEXT",
@@ -86,6 +95,7 @@ class EventStore:
                         "available_at": "INTEGER",
                         "lease_until": "INTEGER",
                         "last_error": "TEXT",
+                        **({"claim_token": "BLOB"} if has_token else {}),
                     },
                 },
                 {
@@ -107,6 +117,16 @@ class EventStore:
                     },
                 },
             )
+            if not has_token:
+                connection.execute(
+                    "ALTER TABLE processing_jobs ADD COLUMN claim_token BLOB"
+                )
+                updated = connection.execute(
+                    "UPDATE component_schema_versions SET version = 2 "
+                    "WHERE component = 'event_store' AND version = 1"
+                )
+                if updated.rowcount != 1:
+                    raise sqlite3.DatabaseError("event store upgrade failed")
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS processing_jobs_claimable
@@ -179,27 +199,29 @@ class EventStore:
                     """
                     UPDATE processing_jobs
                     SET state = 'failed', available_at = 0,
-                        lease_until = NULL, last_error = 'InvalidStoredJob',
-                        body = X''
+                        claim_token = NULL, lease_until = NULL,
+                        last_error = 'InvalidStoredJob', body = X''
                     WHERE event_id = ?
                     """,
                     (event_id,),
                 )
             else:
+                # Retention can reset attempt_count by deleting the prior receipt.
+                claim_token = secrets.token_bytes(16)
                 connection.execute(
                     """
                     UPDATE processing_jobs
                     SET state = 'processing', attempt_count = attempt_count + 1,
-                        lease_until = ?, last_error = NULL
+                        lease_until = ?, claim_token = ?, last_error = NULL
                     WHERE event_id = ?
                     """,
-                    (lease_until, event_id),
+                    (lease_until, claim_token, event_id),
                 )
         if invalid_stored_job:
             raise InvalidStoredProcessingJobError(
                 "processing job attempt count is invalid"
             )
-        return ProcessingJob(event_id, body, attempt_count + 1)
+        return ProcessingJob(event_id, body, attempt_count + 1, claim_token)
 
     def complete(self, job: ProcessingJob) -> bool:
         """Mark the current claim successful; reject an obsolete claim."""
@@ -210,11 +232,11 @@ class EventStore:
                 """
                 UPDATE processing_jobs
                 SET state = 'succeeded', body = X'', lease_until = NULL,
-                    last_error = NULL
+                    claim_token = NULL, last_error = NULL
                 WHERE event_id = ? AND state = 'processing'
-                    AND attempt_count = ?
+                    AND attempt_count = ? AND claim_token = ?
                 """,
-                (job.event_id, job.attempt_count),
+                (job.event_id, job.attempt_count, job.claim_token),
             )
         return cursor.rowcount == 1
 
@@ -236,10 +258,10 @@ class EventStore:
                 """
                 UPDATE processing_jobs
                 SET state = ?, available_at = ?, lease_until = NULL,
-                    last_error = ?,
+                    claim_token = NULL, last_error = ?,
                     body = CASE WHEN ? = 'failed' THEN X'' ELSE body END
                 WHERE event_id = ? AND state = 'processing'
-                    AND attempt_count = ?
+                    AND attempt_count = ? AND claim_token = ?
                 """,
                 (
                     state,
@@ -248,6 +270,7 @@ class EventStore:
                     state,
                     job.event_id,
                     job.attempt_count,
+                    job.claim_token,
                 ),
             )
         return cursor.rowcount == 1
