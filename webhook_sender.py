@@ -9,7 +9,6 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from event_identity import validate_event_id
@@ -17,6 +16,7 @@ from sqlite_schema import (
     SQLITE_MAX_INTEGER,
     ensure_component_schema,
     sqlite_lease_deadline,
+    sqlite_store_path,
     sqlite_retry_timestamp,
 )
 from webhook_signature import (
@@ -169,7 +169,7 @@ def _validate_delivery_record(event_id, url, body, key_id):
 
 class DeliveryStore:
     def __init__(self, database_path: str):
-        self.database_path = str(Path(database_path))
+        self.database_path = sqlite_store_path(database_path)
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """

@@ -1,10 +1,18 @@
 import re
 import sqlite3
+from pathlib import Path
 
 
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 SQLITE_MAX_INTEGER = 2**63 - 1
 SQLITE_MAX_UNIXEPOCH = 253402300799
+
+
+def sqlite_store_path(database_path):
+    path = str(Path(database_path))
+    if path == ":memory:":
+        raise ValueError("store requires a file-backed SQLite database")
+    return path
 
 
 def sqlite_lease_deadline(now, lease_seconds):
