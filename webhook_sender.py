@@ -289,7 +289,12 @@ class DeliveryStore:
                 FROM outbound_deliveries
                 WHERE (state = 'queued' AND available_at <= ?)
                    OR (state = 'delivering' AND lease_until <= ?)
-                ORDER BY available_at, event_id LIMIT 1
+                ORDER BY
+                    CASE WHEN state = 'queued' AND attempt_count = 0
+                         THEN 1 ELSE 0 END,
+                    CASE WHEN state = 'queued' THEN available_at ELSE lease_until END,
+                    event_id
+                LIMIT 1
                 """,
                 (now, now),
             ).fetchone()

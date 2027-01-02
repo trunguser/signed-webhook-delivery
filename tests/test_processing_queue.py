@@ -120,6 +120,23 @@ class ProcessingQueueTests(unittest.TestCase):
         self.assertEqual(row, ("failed", b""))
         self.assertEqual(self.store.record("evt-failed", body), "duplicate")
 
+    def test_due_recovery_precedes_fresh_backlog(self):
+        self.store.record("z-retry", b"{}")
+        first = self.store.claim_next(now=100, lease_seconds=10)
+        self.assertTrue(self.store.fail(first, "temporary", retry_at=110))
+        self.store.record("z-expired", b"{}")
+        self.store.claim_next(now=102, lease_seconds=10)
+        for event_id in ("a", "b", "c", "d"):
+            self.store.record(event_id, b"{}")
+
+        def take(now):
+            return self.store.claim_next(now=now, lease_seconds=30).event_id
+
+        self.assertEqual(take(109), "a")
+        self.assertEqual(take(112), "z-retry")
+        self.assertEqual(take(112), "z-expired")
+        self.assertEqual(take(112), "b")
+
     def test_expired_lease_is_recovered_after_crash(self):
         self.store.record("evt-crash", b'{"id":"evt-crash"}')
         first = self.store.claim_next(now=100, lease_seconds=10)

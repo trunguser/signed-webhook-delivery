@@ -278,6 +278,12 @@ stateDiagram-v2
     processing --> processing: recover expired lease
 ```
 
+Both queues give due retries and expired leases priority over first attempts.
+They order recovery by retry time or lease expiry, breaking ties by event ID.
+This keeps a continuous stream of new work from blocking recovery. A sustained
+backlog of due recoveries can delay first attempts. Neither queue guarantees
+FIFO or bounded wait under overload.
+
 Only one SQLite transaction can claim a job at a time. `attempt_count` increases
 on each claim, including recovery after a worker crash. The counter starts
 over when a purged ID is accepted again. Each processing claim also gets a
