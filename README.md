@@ -278,6 +278,13 @@ stateDiagram-v2
     processing --> processing: recover expired lease
 ```
 
+Opening a store creates missing claim indexes. On a large existing database
+allow time and disk space for the initial index builds, which can block
+writers. The partial indexes cover queued outbound schedules and active
+leases. They do not bound the cost of sorting a large set of eligible jobs.
+No version bump is needed. Older binaries can leave these indexes in place
+when they support the same table versions.
+
 Both queues give due retries and expired leases priority over first attempts.
 They order recovery by retry time or lease expiry, breaking ties by event ID.
 This keeps a continuous stream of new work from blocking recovery. A sustained

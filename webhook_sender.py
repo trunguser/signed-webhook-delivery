@@ -246,6 +246,18 @@ class DeliveryStore:
                     },
                 },
             )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS outbound_deliveries_ready
+                ON outbound_deliveries (available_at) WHERE state = 'queued'
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS outbound_deliveries_expiry
+                ON outbound_deliveries (lease_until) WHERE state = 'delivering'
+                """
+            )
 
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)

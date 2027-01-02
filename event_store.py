@@ -133,6 +133,12 @@ class EventStore:
                 ON processing_jobs (state, available_at, lease_until)
                 """
             )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS processing_jobs_expiry
+                ON processing_jobs (state, lease_until) WHERE state = 'processing'
+                """
+            )
 
     def record(self, event_id: str, body: bytes) -> str:
         """Return 'new', 'duplicate', or 'conflict' for an authenticated event."""

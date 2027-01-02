@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -67,6 +68,37 @@ class DatabaseConnectionOwnershipTests(unittest.TestCase):
     def assert_all_closed(self, connections):
         self.assertTrue(connections)
         self.assertTrue(all(connection.was_closed for connection in connections))
+
+    def test_idle_claim_skips_ineligible_backlog(self):
+        path = Path(self.temp_directory.name) / "backlog.sqlite3"
+        events = EventStore(path)
+        deliveries = DeliveryStore(path)
+        count = 4096
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executemany(
+                "INSERT INTO received_events(event_id, body_sha256) VALUES (?, ?)",
+                ((str(i), "digest") for i in range(count)),
+            )
+            db.execute("""
+                INSERT INTO processing_jobs(event_id, body, state, attempt_count, lease_until)
+                SELECT event_id, X'7B7D', 'processing', 1, 500 FROM received_events
+            """)
+            db.execute("""
+                INSERT INTO outbound_deliveries(event_id, url, body, key_id, state)
+                SELECT event_id, 'https://example.test/', X'7B7D', 'primary', 'succeeded'
+                FROM received_events
+            """)
+
+        for store in (events, deliveries):
+            with self.subTest(store=type(store).__name__):
+                connection = store._connect()
+                # A full scan costs more than one VM instruction per row.
+                # Count progress callbacks instead of timing a particular machine.
+                ticks = []
+                connection.set_progress_handler(lambda: ticks.append(1), count)
+                with patch.object(store, "_connect", return_value=connection):
+                    self.assertIsNone(store.claim_next(now=100, lease_seconds=30))
+                self.assertEqual(len(ticks), 0)
 
     def test_event_store_closes_every_opened_connection(self):
         connections = []
