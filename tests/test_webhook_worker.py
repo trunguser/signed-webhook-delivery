@@ -32,6 +32,41 @@ class WebhookWorkerTests(unittest.TestCase):
                 (event_id,),
             ).fetchone()
 
+    def test_async_handler_rejected_before_claim(self):
+        async def handle(job):
+            pass
+
+        self.add_job()
+        before = self.job_row()
+        with self.assertRaises(TypeError):
+            WebhookWorker(self.store, handle, clock=lambda: 100)
+        self.assertEqual(self.job_row(), before)
+
+    def test_wrapped_coroutine_uses_failure_policy(self):
+        async def handle(job):
+            pass
+
+        body = self.add_job()
+        results = []
+
+        def wrapped(job):
+            self.assertEqual(job.body, body)
+            result = handle(job)
+            results.append(result)
+            self.addCleanup(result.close)
+            return result
+
+        worker = WebhookWorker(
+            self.store, wrapped, retry_policy=RetryPolicy(max_attempts=2, jitter_ratio=0),
+            clock=iter([100, 100, 101, 101]).__next__,
+        )
+        self.assertEqual(worker.run_once(), RunResult.RETRY_SCHEDULED)
+        self.assertEqual(self.job_row(), ("queued", 1, 101, None, "TypeError"))
+        self.assertIsNone(results[0].cr_frame)
+        self.assertEqual(worker.run_once(), RunResult.FAILED)
+        self.assertEqual(self.job_row(), ("failed", 2, 0, None, "TypeError"))
+        self.assertIsNone(results[1].cr_frame)
+
     def test_idle_worker_does_not_call_handler(self):
         calls = []
         worker = WebhookWorker(self.store, calls.append, clock=lambda: 100)

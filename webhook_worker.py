@@ -1,5 +1,6 @@
 """Lease-based worker orchestration for durable webhook processing jobs."""
 
+import inspect
 import math
 import random
 import time
@@ -122,6 +123,8 @@ class WebhookWorker:
     ):
         if not callable(handler):
             raise TypeError("handler must be callable")
+        if inspect.iscoroutinefunction(handler):
+            raise TypeError("handler must be synchronous")
         if not callable(clock):
             raise TypeError("clock must be callable")
         if (
@@ -156,7 +159,11 @@ class WebhookWorker:
                 )
             return RunResult.FAILED
         try:
-            self.handler(job)
+            result = self.handler(job)
+            if inspect.isawaitable(result):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise TypeError("handler must complete synchronously")
         except Exception as error:  # The job boundary converts handler failure to state.
             error_code = type(error).__name__
             completed_at = self._completion_time(job, now)
