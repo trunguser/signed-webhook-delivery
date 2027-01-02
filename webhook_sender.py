@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from event_identity import validate_event_id
 from sqlite_schema import (
+    ReviewRequired,
     SQLITE_MAX_INTEGER,
     ensure_component_schema,
     sqlite_lease_deadline,
@@ -167,8 +168,15 @@ def _validate_delivery_record(event_id, url, body, key_id):
     validate_v1_key_id(key_id)
 
 
+@dataclass(frozen=True)
+class DeliveryReview:
+    event_id: str
+    attempt_count: int
+
+
 class DeliveryStore:
-    def __init__(self, database_path: str):
+    def __init__(self, database_path: str, *, review_on_expiry=False):
+        self.review_on_expiry = review_on_expiry
         self.database_path = sqlite_store_path(database_path)
         with closing(self._connect()) as connection, connection:
             connection.execute(
@@ -259,6 +267,16 @@ class DeliveryStore:
                 """
             )
 
+    @property
+    def review_on_expiry(self):
+        return self._review_on_expiry
+
+    @review_on_expiry.setter
+    def review_on_expiry(self, value):
+        if not isinstance(value, bool):
+            raise ValueError("review_on_expiry must be a boolean")
+        self._review_on_expiry = value
+
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)
         try:
@@ -297,7 +315,7 @@ class DeliveryStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT event_id, url, body, key_id, attempt_count
+                SELECT event_id, url, body, key_id, attempt_count, state, last_error
                 FROM outbound_deliveries
                 WHERE (state = 'queued' AND available_at <= ?)
                    OR (state = 'delivering' AND lease_until <= ?)
@@ -312,6 +330,9 @@ class DeliveryStore:
             ).fetchone()
             if row is None:
                 return None
+            hold = row[-2] == "delivering" and row[-1] == "ReviewOnExpiry"
+            manual_retry = row[-2] == "queued" and row[-1] == "review:retry"
+            marker = "ReviewOnExpiry" if self.review_on_expiry or manual_retry else None
             invalid_attempt_count = (
                 isinstance(row[4], bool)
                 or not isinstance(row[4], int)
@@ -331,7 +352,16 @@ class DeliveryStore:
                 ).fetchone() is not None
                 if history_collision:
                     claim_error = "InvalidAttemptHistory"
-            if claim_error is not None:
+            if hold:
+                updated = connection.execute(
+                    """
+                    UPDATE outbound_deliveries
+                    SET lease_until = NULL, last_status = NULL, last_error = 'OutcomeUnknown'
+                    WHERE event_id = ?
+                    """,
+                    (row[0],),
+                )
+            elif claim_error is not None:
                 updated = connection.execute(
                     """
                     UPDATE outbound_deliveries
@@ -348,13 +378,15 @@ class DeliveryStore:
                     UPDATE outbound_deliveries
                     SET state = 'delivering',
                         attempt_count = attempt_count + 1,
-                        lease_until = ?, last_error = NULL
+                        lease_until = ?, last_error = ?
                     WHERE event_id = ?
                     """,
-                    (lease_until, row[0]),
+                    (lease_until, marker, row[0]),
                 )
             if updated.rowcount != 1:
                 raise sqlite3.DatabaseError("claim transition was not recorded")
+        if hold:
+            raise ReviewRequired
         if claim_error == "InvalidStoredDelivery":
             raise InvalidStoredDeliveryError(
                 "delivery attempt count is invalid"
@@ -364,6 +396,41 @@ class DeliveryStore:
                 "next delivery attempt already has history"
             )
         return Delivery(*row[:4], row[4] + 1)
+
+    def pending_reviews(self, *, after=""):
+        """Read up to 100 held attempts in event ID order."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT event_id, attempt_count FROM outbound_deliveries
+                WHERE state = 'delivering' AND lease_until IS NULL
+                    AND last_error = 'OutcomeUnknown' AND event_id > ?
+                ORDER BY event_id LIMIT 100
+                """,
+                (after,),
+            ).fetchall()
+        return [DeliveryReview(*row) for row in rows]
+
+    def resolve_review(self, review: DeliveryReview, *, decision: str) -> bool:
+        """Apply one operator decision only to the observed held attempt."""
+        if not isinstance(review, DeliveryReview):
+            raise TypeError("expected DeliveryReview")
+        if decision not in ("confirm", "retry"):
+            raise ValueError("decision must be confirm or retry")
+        state = "succeeded" if decision == "confirm" else "queued"
+        marker = "ConfirmedExternally" if decision == "confirm" else "review:retry"
+        with closing(self._connect()) as connection, connection:
+            changed = connection.execute(
+                """
+                UPDATE outbound_deliveries
+                SET state = ?, available_at = 0, last_error = ?
+                WHERE event_id = ? AND attempt_count = ?
+                    AND state = 'delivering' AND lease_until IS NULL
+                    AND last_error = 'OutcomeUnknown'
+                """,
+                (state, marker, review.event_id, review.attempt_count),
+            )
+        return changed.rowcount == 1
 
     def finish_attempt(
         self, delivery: Delivery, now: int, *, status=None, error_code=None,
@@ -382,7 +449,7 @@ class DeliveryStore:
                 SET state = ?, available_at = ?, lease_until = NULL,
                     last_status = ?, last_error = ?
                 WHERE event_id = ? AND state = 'delivering'
-                    AND attempt_count = ?
+                    AND lease_until IS NOT NULL AND attempt_count = ?
                 """,
                 (
                     state,
@@ -715,6 +782,8 @@ class DeliveryWorker:
         now = self._clock_seconds()
         try:
             delivery = self.store.claim_next(now, self.lease_seconds)
+        except ReviewRequired:
+            return RunResult.REVIEW_REQUIRED
         except (InvalidAttemptHistoryError, InvalidStoredDeliveryError):
             return RunResult.FAILED
         if delivery is None:

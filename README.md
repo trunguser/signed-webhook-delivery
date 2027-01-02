@@ -358,10 +358,46 @@ exactly-once business effects. A handler can still produce an external side
 effect before losing its lease, so downstream operations need their own
 idempotency boundary.
 
+### Opt-in review after a worker crash
+
+By default an expired lease is reclaimed even after `max_attempts`. That
+budget limits scheduled retries after known failures. A crash before a side
+effect and a crash after it can leave identical local state. Automatic
+recovery favors at-least-once processing and can repeat an external effect.
+
+For operations that need human reconciliation, construct the worker's
+`EventStore` or `DeliveryStore` with `review_on_expiry=True`. This applies
+to future claims made by that instance. The claim transaction persists
+`ReviewOnExpiry` in `last_error`. On the next eligible poll after expiry,
+even a default worker running this release holds that attempt instead of
+dispatching it. The poll returns `RunResult.REVIEW_REQUIRED` (direct
+`claim_next` raises `sqlite_schema.ReviewRequired` after commit). Keep polling
+for other work. Held rows stay processing or delivering with a NULL lease
+and `OutcomeUnknown`. They retain the body and cannot be purged as terminal.
+
+Read `store.pending_reviews()` from the affected database. Page by passing
+`after=page[-1].event_id` for the next 100 items. Rescan from the beginning
+periodically. A worker can die after parking a claim but before reporting it.
+Use the returned object with the same database. First ensure the prior
+worker has stopped and independently check the downstream result.
+
+- If confirmed, call `store.resolve_review(item, decision="confirm")`.
+  This records success with `ConfirmedExternally`, clears processing payloads
+  and does not invent a delivery response or attempt history.
+- If safe to repeat, use `decision="retry"`. The next claim increments the
+  existing count and keeps expiry review enabled for that retry.
+- If uncertain, leave the item held. A false return means the decision
+  did not apply. Refresh the list before deciding again.
+
+This is a local store API. It cannot cancel in-flight work or verify a
+remote effect. Keep an external record of operator decisions. Upgrade all
+workers before enabling review. Older binaries ignore the marker. Drain
+flagged claims and resolve holds before rollback. No table versions change.
+
 ## Worker retry policy
 
 `WebhookWorker.run_once()` returns an explicit result for idle, successful,
-retry-scheduled, and terminally failed executions. Retries use capped
+retry-scheduled, held for review, and terminally failed executions. Retries use capped
 exponential backoff with symmetric jitter. The attempt budget is checked before
 another retry is scheduled, preventing poison messages from cycling forever.
 
