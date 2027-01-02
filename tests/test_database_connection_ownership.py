@@ -99,6 +99,22 @@ class DatabaseConnectionOwnershipTests(unittest.TestCase):
 
         self.assert_all_closed(connections)
 
+    def test_store_setup_failure_closes_connection_before_retry(self):
+        for store in (EventStore, DeliveryStore):
+            with self.subTest(store=store.__name__):
+                path = Path(self.temp_directory.name) / (store.__name__ + ".sqlite3")
+                connections = []
+                with patch.object(
+                    sqlite3, "connect",
+                    side_effect=self.tracking_connect(connections, "PRAGMA"),
+                ):
+                    with self.assertRaisesRegex(
+                        sqlite3.OperationalError, "injected database failure"
+                    ):
+                        store(path)
+                self.assert_all_closed(connections)
+                store(path)
+
     def test_stores_close_connections_when_transactions_raise(self):
         event_path = str(Path(self.temp_directory.name) / "failure-events.sqlite3")
         delivery_path = str(

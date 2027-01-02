@@ -17,7 +17,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
         self.temp_directory.cleanup()
 
     def versions(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             return connection.execute(
                 """
                 SELECT component, version
@@ -87,7 +87,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             self.assertNotIn("claim_token", [row[1] for row in columns])
 
     def test_receipt_store_rejects_missing_columns(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "CREATE TABLE received_events (event_id TEXT PRIMARY KEY)"
             )
@@ -95,7 +95,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             EventStore(self.database)
 
     def test_delivery_store_rejects_missing_columns(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "CREATE TABLE outbound_deliveries (event_id TEXT PRIMARY KEY)"
             )
@@ -103,7 +103,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             DeliveryStore(self.database)
 
     def test_receipt_store_rejects_wrong_primary_key(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE received_events (
@@ -117,7 +117,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             EventStore(self.database)
 
     def test_receipt_store_rejects_case_insensitive_primary_key(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE received_events (
@@ -132,7 +132,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             EventStore(self.database)
 
     def test_delivery_store_rejects_case_insensitive_primary_key(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE outbound_deliveries (
@@ -155,7 +155,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
 
     def test_delivery_attempt_history_rejects_case_insensitive_primary_key(self):
         DeliveryStore(self.database)
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DROP TABLE delivery_attempts")
             connection.execute(
                 """
@@ -174,7 +174,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             DeliveryStore(self.database)
 
     def test_receipt_store_rejects_missing_processing_job_foreign_key(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE received_events (
@@ -202,7 +202,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             EventStore(self.database)
 
     def test_receipt_store_rejects_nullable_processing_body(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE received_events (
@@ -231,7 +231,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             EventStore(self.database)
 
     def test_delivery_store_rejects_nullable_delivery_body(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE outbound_deliveries (
@@ -254,7 +254,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
 
     def test_newer_component_version_fails_closed(self):
         EventStore(self.database)
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 UPDATE component_schema_versions

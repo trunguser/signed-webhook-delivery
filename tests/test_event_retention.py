@@ -18,7 +18,7 @@ class EventRetentionTests(unittest.TestCase):
         self.temp_directory.cleanup()
 
     def set_received_at(self, event_id, timestamp):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 UPDATE received_events
@@ -29,7 +29,7 @@ class EventRetentionTests(unittest.TestCase):
             )
 
     def state(self, event_id):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 (event_id,),
@@ -145,7 +145,7 @@ class EventRetentionTests(unittest.TestCase):
         self.store.record("rollback", body)
         self.set_received_at("rollback", 100)
         self.assertTrue(self.store.complete(self.store.claim_next(now=1000)))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 CREATE TRIGGER reject_receipt_delete

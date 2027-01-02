@@ -150,14 +150,14 @@ class StorageFailureTests(unittest.TestCase):
 
     def test_ignored_insert_without_matching_receipt_returns_503(self):
         self.assertEqual(self.request("evt-first"), (200, b"accepted"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 "CREATE UNIQUE INDEX receipt_prefix_unique "
                 "ON received_events(substr(event_id, 1, 3))"
             )
 
         self.assert_sanitized_storage_error(self.request("evt-second"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             rows = connection.execute(
                 "SELECT event_id FROM received_events ORDER BY event_id"
             ).fetchall()
@@ -212,7 +212,7 @@ class StorageFailureTests(unittest.TestCase):
         self.assertEqual(result, (503, b"storage unavailable"))
 
     def test_readiness_rejects_missing_processing_queue(self):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("DROP TABLE processing_jobs")
 
         connection = http.client.HTTPConnection(
@@ -264,7 +264,7 @@ class StorageFailureTests(unittest.TestCase):
         ):
             self.assert_sanitized_storage_error(self.request("evt-commit"))
 
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT body_sha256 FROM received_events WHERE event_id = ?",
                 ("evt-commit",),
@@ -283,7 +283,7 @@ class StorageFailureTests(unittest.TestCase):
         store = EventStore(self.database_path)
         result = store.record("evt-durable", body)
         self.assertEqual(result, "new")
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT body_sha256 FROM received_events WHERE event_id = ?",
                 ("evt-durable",),
@@ -297,7 +297,7 @@ class StorageFailureTests(unittest.TestCase):
 
         def inspect_before_reply(request_handler, status, message):
             if status == 200 and message == b"accepted":
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     row = connection.execute(
                         "SELECT body_sha256 FROM received_events WHERE event_id = ?",
                         ("evt-http-durable",),
@@ -322,7 +322,7 @@ class StorageFailureTests(unittest.TestCase):
             self.request("evt-missing-processing-job"),
             (200, b"accepted"),
         )
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 "DELETE FROM processing_jobs WHERE event_id = ?",
                 ("evt-missing-processing-job",),

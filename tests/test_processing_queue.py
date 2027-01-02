@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from event_store import EventStore
@@ -19,7 +20,7 @@ class ProcessingQueueTests(unittest.TestCase):
     def test_receipt_and_job_are_created_in_one_transaction(self):
         body = b'{"id":"evt-1"}'
         self.assertEqual(self.store.record("evt-1", body), "new")
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = 'evt-1'"
             ).fetchone()
@@ -33,7 +34,7 @@ class ProcessingQueueTests(unittest.TestCase):
         body = b'{"id":"evt-duplicate"}'
         self.assertEqual(self.store.record("evt-duplicate", body), "new")
         self.assertEqual(self.store.record("evt-duplicate", body), "duplicate")
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             count = connection.execute(
                 "SELECT COUNT(*) FROM processing_jobs WHERE event_id = 'evt-duplicate'"
             ).fetchone()[0]
@@ -42,7 +43,7 @@ class ProcessingQueueTests(unittest.TestCase):
     def test_duplicate_fails_closed_when_its_processing_job_is_missing(self):
         body = b'{"id":"evt-missing-job"}'
         self.assertEqual(self.store.record("evt-missing-job", body), "new")
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 "DELETE FROM processing_jobs WHERE event_id = ?",
                 ("evt-missing-job",),
@@ -51,7 +52,7 @@ class ProcessingQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.DatabaseError, "processing job"):
             self.store.record("evt-missing-job", body)
 
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 ("evt-missing-job",),
@@ -69,7 +70,7 @@ class ProcessingQueueTests(unittest.TestCase):
             with self.subTest(event_id=event_id):
                 with self.assertRaises(ValueError):
                     self.store.record(event_id, b"{}")
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt_count = connection.execute(
                 "SELECT COUNT(*) FROM received_events"
             ).fetchone()[0]
@@ -86,7 +87,7 @@ class ProcessingQueueTests(unittest.TestCase):
         self.assertTrue(self.store.complete(job))
         self.assertFalse(self.store.complete(job))
         self.assertIsNone(self.store.claim_next(now=200))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT state, body FROM processing_jobs WHERE event_id = 'evt-complete'"
             ).fetchone()
@@ -112,7 +113,7 @@ class ProcessingQueueTests(unittest.TestCase):
         self.store.record("evt-failed", body)
         job = self.store.claim_next(now=100)
         self.assertTrue(self.store.fail(job, "permanent failure"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT state, body FROM processing_jobs WHERE event_id = 'evt-failed'"
             ).fetchone()
@@ -133,7 +134,7 @@ class ProcessingQueueTests(unittest.TestCase):
             with self.subTest(now=now):
                 with self.assertRaisesRegex(ValueError, "SQLite integer range"):
                     self.store.claim_next(now=now, lease_seconds=1)
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT state, attempt_count, lease_until "
                 "FROM processing_jobs WHERE event_id = 'evt-time-range'"
@@ -149,7 +150,7 @@ class ProcessingQueueTests(unittest.TestCase):
         self.assertFalse(self.store.complete(stale))
         self.assertFalse(self.store.fail(stale, "late failure", retry_at=200))
         self.assertTrue(self.store.complete(current))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 """
                 SELECT state, attempt_count, lease_until, last_error, body

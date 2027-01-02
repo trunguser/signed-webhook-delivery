@@ -249,8 +249,12 @@ class DeliveryStore:
 
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+        try:
+            connection.execute("PRAGMA busy_timeout = 5000")
+            return connection
+        except Exception:
+            connection.close()
+            raise
 
     def enqueue(self, event_id: str, url: str, body: bytes, key_id: str) -> str:
         _validate_delivery_record(event_id, url, body, key_id)
