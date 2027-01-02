@@ -128,7 +128,7 @@ class RetentionPolicyTests(unittest.TestCase):
             version = connection.execute(
                 "SELECT component, version FROM component_schema_versions"
             ).fetchall()
-        self.assertEqual(version, [("event_store", 1)])
+        self.assertEqual(version, [("event_store", 2)])
 
     def test_rejects_invalid_policy_values(self):
         for value in (-1, True, 1.5, "1000"):

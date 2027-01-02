@@ -1,9 +1,10 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
-from event_store import EventStore
+from event_store import EventStore, ProcessingJob
 from webhook_sender import DeliveryStore
 
 
@@ -30,13 +31,60 @@ class SchemaCompatibilityTests(unittest.TestCase):
         DeliveryStore(self.database)
         self.assertEqual(
             self.versions(),
-            [("delivery_store", 1), ("event_store", 1)],
+            [("delivery_store", 1), ("event_store", 2)],
         )
 
     def test_compatible_database_reopens_without_changing_version(self):
         EventStore(self.database)
         EventStore(self.database)
-        self.assertEqual(self.versions(), [("event_store", 1)])
+        self.assertEqual(self.versions(), [("event_store", 2)])
+
+    def create_v1_store(self):
+        DeliveryStore(self.database)
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.executescript("""
+                INSERT INTO component_schema_versions VALUES ('event_store', 1);
+                CREATE TABLE received_events (
+                    event_id TEXT PRIMARY KEY, body_sha256 TEXT NOT NULL,
+                    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE processing_jobs (
+                    event_id TEXT PRIMARY KEY REFERENCES received_events(event_id),
+                    body BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    available_at INTEGER NOT NULL DEFAULT 0,
+                    lease_until INTEGER, last_error TEXT
+                );
+                INSERT INTO received_events (event_id, body_sha256)
+                    VALUES ('evt', 'digest');
+                INSERT INTO processing_jobs
+                    (event_id, body, state, attempt_count, lease_until)
+                    VALUES ('evt', X'7B7D', 'processing', 1, 110);
+            """)
+
+    def test_upgrade_preserves_active_lease_until_recovery(self):
+        self.create_v1_store()
+        store = EventStore(self.database)
+        self.assertEqual(self.versions(), [("delivery_store", 1), ("event_store", 2)])
+        self.assertFalse(store.complete(ProcessingJob("evt", b"{}", 1)))
+        self.assertIsNone(store.claim_next(now=109))
+        recovered = store.claim_next(now=110)
+        self.assertEqual((recovered.body, recovered.attempt_count), (b"{}", 2))
+        self.assertTrue(EventStore(self.database).complete(recovered))
+
+    def test_ignored_version_update_rolls_back_claim_column(self):
+        self.create_v1_store()
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("""
+                CREATE TRIGGER ignore_upgrade BEFORE UPDATE ON component_schema_versions
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "upgrade failed"):
+            EventStore(self.database)
+        self.assertEqual(self.versions(), [("delivery_store", 1), ("event_store", 1)])
+        with closing(sqlite3.connect(self.database)) as connection:
+            columns = connection.execute("PRAGMA table_info(processing_jobs)")
+            self.assertNotIn("claim_token", [row[1] for row in columns])
 
     def test_receipt_store_rejects_missing_columns(self):
         with sqlite3.connect(self.database) as connection:
@@ -210,7 +258,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             connection.execute(
                 """
                 UPDATE component_schema_versions
-                SET version = 2
+                SET version = 3
                 WHERE component = 'event_store'
                 """
             )
