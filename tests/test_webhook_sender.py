@@ -60,7 +60,7 @@ class WebhookSenderTests(unittest.TestCase):
         return body
 
     def row(self, table, event_id="evt-1"):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             if table == "delivery":
                 return connection.execute(
                     """
@@ -86,7 +86,7 @@ class WebhookSenderTests(unittest.TestCase):
         return worker, transport
 
     def attempt_time(self, event_id="evt-1"):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             return connection.execute(
                 "SELECT attempted_at FROM delivery_attempts WHERE event_id = ?",
                 (event_id,),
@@ -127,7 +127,7 @@ class WebhookSenderTests(unittest.TestCase):
             with self.subTest(event_id=event_id):
                 with self.assertRaises(ValueError):
                     self.store.enqueue(event_id, url, body, key_id)
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             count = connection.execute(
                 "SELECT COUNT(*) FROM outbound_deliveries"
             ).fetchone()[0]
@@ -161,7 +161,7 @@ class WebhookSenderTests(unittest.TestCase):
         for event_id, column, corrupt_value in cases:
             with self.subTest(column=column):
                 self.enqueue(event_id)
-                with sqlite3.connect(self.database) as connection:
+                with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.execute(
                         f"UPDATE outbound_deliveries SET {column} = ? "
                         "WHERE event_id = ?",
@@ -197,7 +197,7 @@ class WebhookSenderTests(unittest.TestCase):
         ):
             with self.subTest(corrupt_value=corrupt_value):
                 self.enqueue(event_id)
-                with sqlite3.connect(self.database) as connection:
+                with closing(sqlite3.connect(self.database)) as connection, connection:
                     connection.execute(
                         "UPDATE outbound_deliveries SET attempt_count = ? "
                         "WHERE event_id = ?",
@@ -822,7 +822,7 @@ class WebhookSenderTests(unittest.TestCase):
 
     def test_malformed_destination_does_not_strand_delivery_lease(self):
         self.enqueue("evt-malformed-url")
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "UPDATE outbound_deliveries SET url = ? WHERE event_id = ?",
                 ("https://[::1", "evt-malformed-url"),
@@ -1457,7 +1457,7 @@ class WebhookSenderTests(unittest.TestCase):
 
     def test_attempt_history_collision_is_failed_before_transport(self):
         self.enqueue()
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO delivery_attempts
@@ -1533,7 +1533,7 @@ class WebhookSenderTests(unittest.TestCase):
 
     def test_ignored_insert_without_matching_delivery_is_storage_error(self):
         self.enqueue("evt-first")
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "CREATE UNIQUE INDEX delivery_prefix_unique "
                 "ON outbound_deliveries(substr(event_id, 1, 3))"
@@ -1544,7 +1544,7 @@ class WebhookSenderTests(unittest.TestCase):
                 "evt-second", "https://example.test/webhook",
                 b'{"id":"evt-second"}', "primary",
             )
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             rows = connection.execute(
                 "SELECT event_id FROM outbound_deliveries ORDER BY event_id"
             ).fetchall()

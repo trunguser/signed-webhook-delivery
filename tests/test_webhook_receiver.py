@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -81,7 +82,7 @@ class ReceiverTests(unittest.TestCase):
     def test_oversized_json_integer_returns_400_without_receipt(self):
         body = b'{"id":"evt-large-integer","n":' + b"9" * 5000 + b"}"
         self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 ("evt-large-integer",),
@@ -217,7 +218,7 @@ class ReceiverTests(unittest.TestCase):
                     self.request_with_raw_headers(body, headers),
                     (400, b"ambiguous request"),
                 )
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     receipt = connection.execute(
                         "SELECT event_id FROM received_events WHERE event_id = ?",
                         (event_id,),
@@ -255,7 +256,7 @@ class ReceiverTests(unittest.TestCase):
             self.request_with_raw_headers(body, headers),
             (415, b"unsupported content encoding"),
         )
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             stored = connection.execute(
                 "SELECT 1 FROM received_events WHERE event_id = ?",
                 ("evt-content-encoding",),
@@ -372,7 +373,7 @@ class ReceiverTests(unittest.TestCase):
     def test_json_float_overflow_is_rejected_before_persistence(self):
         body = b'{"id":"evt-float-overflow","value":1e999}'
         self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             row = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 ("evt-float-overflow",),
@@ -388,7 +389,7 @@ class ReceiverTests(unittest.TestCase):
         for body, event_id in bodies:
             with self.subTest(event_id=event_id):
                 self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     receipt = connection.execute(
                         "SELECT event_id FROM received_events WHERE event_id = ?",
                         (event_id,),
@@ -408,7 +409,7 @@ class ReceiverTests(unittest.TestCase):
             + b"}"
         )
         self.assertEqual(self.signed_request(body), (400, b"invalid JSON"))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 ("evt-deep-json",),
@@ -447,7 +448,7 @@ class ReceiverTests(unittest.TestCase):
                     self.signed_request(body),
                     (400, b"invalid JSON"),
                 )
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             count = connection.execute(
                 "SELECT COUNT(*) FROM received_events "
                 "WHERE event_id IN ('evt-utf16', 'evt-utf32', 'evt-utf8-bom')"
@@ -501,7 +502,7 @@ class ReceiverTests(unittest.TestCase):
                 thread.join()
             self.assertIn(b" 408 ", response.split(b"\r\n", 1)[0])
             self.assertLess(elapsed, 0.5)
-            with sqlite3.connect(database_path) as connection:
+            with closing(sqlite3.connect(database_path)) as connection, connection:
                 count = connection.execute(
                     "SELECT COUNT(*) FROM received_events"
                 ).fetchone()[0]

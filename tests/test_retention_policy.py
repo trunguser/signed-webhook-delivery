@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from event_store import EventStore
@@ -23,7 +24,7 @@ class RetentionPolicyTests(unittest.TestCase):
     def terminal_event(self, event_id, received_at):
         self.store.record(event_id, ('{"id":"' + event_id + '"}').encode())
         self.assertTrue(self.store.complete(self.store.claim_next(now=2000)))
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 UPDATE received_events
@@ -60,7 +61,7 @@ class RetentionPolicyTests(unittest.TestCase):
             limit=1,
         )
         self.assertEqual(result, {"cutoff": 400, "deleted": 1, "limit": 1})
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             remaining = connection.execute(
                 "SELECT event_id FROM received_events ORDER BY event_id"
             ).fetchall()
@@ -106,14 +107,14 @@ class RetentionPolicyTests(unittest.TestCase):
                 timestamp_tolerance_seconds=300,
             )
 
-        with sqlite3.connect(uninitialized) as connection:
+        with closing(sqlite3.connect(uninitialized)) as connection, connection:
             tables = connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall()
         self.assertEqual(tables, [])
 
     def test_compatible_unversioned_database_can_be_adopted(self):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("DROP TABLE component_schema_versions")
 
         result = run_cleanup(
@@ -124,7 +125,7 @@ class RetentionPolicyTests(unittest.TestCase):
         )
 
         self.assertEqual(result, {"cutoff": 400, "deleted": 0, "limit": 100})
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             version = connection.execute(
                 "SELECT component, version FROM component_schema_versions"
             ).fetchall()
@@ -177,7 +178,7 @@ class RetentionPolicyTests(unittest.TestCase):
 
     def test_cli_redacts_storage_failure_and_preserves_receipt(self):
         self.terminal_event("sensitive-event-id", 100)
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 CREATE TRIGGER reject_receipt_delete
@@ -206,7 +207,7 @@ class RetentionPolicyTests(unittest.TestCase):
         self.assertNotIn("sensitive-storage-detail", message)
         self.assertNotIn("sensitive-event-id", message)
         self.assertNotIn(self.database_path, message)
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             receipt = connection.execute(
                 "SELECT event_id FROM received_events WHERE event_id = ?",
                 ("sensitive-event-id",),

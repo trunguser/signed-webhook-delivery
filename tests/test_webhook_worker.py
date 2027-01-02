@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from event_store import EventStore
@@ -23,7 +24,7 @@ class WebhookWorkerTests(unittest.TestCase):
         return body
 
     def job_row(self, event_id="evt-1"):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             return connection.execute(
                 """
                 SELECT state, attempt_count, available_at, lease_until, last_error
@@ -83,7 +84,7 @@ class WebhookWorkerTests(unittest.TestCase):
 
     def test_corrupt_stored_body_is_failed_before_handler(self):
         self.add_job()
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 "UPDATE processing_jobs SET body = ? WHERE event_id = ?",
                 ("not-bytes", "evt-1"),
@@ -106,7 +107,7 @@ class WebhookWorkerTests(unittest.TestCase):
         ):
             with self.subTest(corrupt_value=corrupt_value):
                 self.add_job(event_id)
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     connection.execute(
                         "UPDATE processing_jobs SET attempt_count = ? "
                         "WHERE event_id = ?",
@@ -131,7 +132,7 @@ class WebhookWorkerTests(unittest.TestCase):
                         "InvalidStoredJob",
                     ),
                 )
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     body = connection.execute(
                         "SELECT body FROM processing_jobs WHERE event_id = ?",
                         (event_id,),
