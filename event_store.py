@@ -4,7 +4,6 @@ import hashlib
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
 
 from event_identity import validate_event_id
 from sqlite_schema import (
@@ -12,6 +11,7 @@ from sqlite_schema import (
     SQLITE_MAX_UNIXEPOCH,
     ensure_component_schema,
     sqlite_lease_deadline,
+    sqlite_store_path,
 )
 
 
@@ -28,7 +28,7 @@ class InvalidStoredProcessingJobError(RuntimeError):
 
 class EventStore:
     def __init__(self, database_path: str):
-        self.database_path = str(Path(database_path))
+        self.database_path = sqlite_store_path(database_path)
         self._initialize()
 
     def _connect(self):

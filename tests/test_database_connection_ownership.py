@@ -36,6 +36,24 @@ class DatabaseConnectionOwnershipTests(unittest.TestCase):
     def tearDown(self):
         self.temp_directory.cleanup()
 
+    def test_stores_reject_private_memory_database(self):
+        for store in (EventStore, DeliveryStore):
+            for path in (":memory:", "./:memory:", Path(":memory:")):
+                with self.subTest(store=store.__name__, path=path):
+                    with self.assertRaisesRegex(ValueError, "file-backed"):
+                        store(path)
+
+    def test_file_backed_stores_survive_reopen(self):
+        path = Path(self.temp_directory.name) / "memory.sqlite3"
+        delivery = ("evt", "https://example.test/", b"{}", "primary")
+        self.assertEqual(EventStore(path).record("evt", b"{}"), "new")
+        self.assertEqual(DeliveryStore(path).enqueue(*delivery), "new")
+        self.assertEqual(EventStore(path).record("evt", b"{}"), "duplicate")
+        self.assertEqual(DeliveryStore(path).enqueue(*delivery), "duplicate")
+        self.assertEqual(EventStore(path).record("evt", b"[]"), "conflict")
+        changed = ("evt", "https://example.test/", b"[]", "primary")
+        self.assertEqual(DeliveryStore(path).enqueue(*changed), "conflict")
+
     def tracking_connect(self, connections, fail_statement=None):
         def connect(*args, **kwargs):
             kwargs["factory"] = TrackingConnection

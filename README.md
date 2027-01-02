@@ -177,6 +177,10 @@ signatures are never accepted by the HTTP receiver.
 An explicitly set but empty `WEBHOOK_KEYS` fails startup, even when
 `WEBHOOK_SECRET` is also set; it cannot silently re-enable legacy mode.
 
+`EventStore` and `DeliveryStore` require a file-backed SQLite database.
+Both reject paths that normalize to `:memory:` at construction because each
+operation opens a new connection and would lose the initialized schema.
+
 The receiver sends `200 accepted` or `200 duplicate` only after the SQLite transaction exits successfully. If a database operation or commit fails, the request receives `503 storage unavailable`; it is not treated as a duplicate. A sender can retry after storage recovers. A failed transaction does not create a receipt, so a successful retry can be accepted normally.
 
 Both receipt and outbound stores require an ignored insert to resolve to the
