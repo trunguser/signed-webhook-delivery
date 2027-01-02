@@ -9,11 +9,12 @@ from enum import Enum
 
 from event_identity import validate_event_id
 from event_store import InvalidStoredProcessingJobError
-from sqlite_schema import sqlite_retry_timestamp
+from sqlite_schema import ReviewRequired, sqlite_retry_timestamp
 
 
 class RunResult(Enum):
     IDLE = "idle"
+    REVIEW_REQUIRED = "review_required"
     SUCCEEDED = "succeeded"
     RETRY_SCHEDULED = "retry_scheduled"
     FAILED = "failed"
@@ -146,6 +147,8 @@ class WebhookWorker:
             job = self.store.claim_next(
                 now=now, lease_seconds=self.lease_seconds
             )
+        except ReviewRequired:
+            return RunResult.REVIEW_REQUIRED
         except InvalidStoredProcessingJobError:
             return RunResult.FAILED
         if job is None:

@@ -8,6 +8,10 @@ SQLITE_MAX_INTEGER = 2**63 - 1
 SQLITE_MAX_UNIXEPOCH = 253402300799
 
 
+class ReviewRequired(Exception):
+    """An expired claim was durably held for operator reconciliation."""
+
+
 def sqlite_store_path(database_path):
     path = str(Path(database_path))
     if path == ":memory:":

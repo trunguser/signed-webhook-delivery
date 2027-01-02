@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from event_identity import validate_event_id
 from sqlite_schema import (
+    ReviewRequired,
     SQLITE_MAX_INTEGER,
     SQLITE_MAX_UNIXEPOCH,
     ensure_component_schema,
@@ -28,10 +29,28 @@ class InvalidStoredProcessingJobError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class ProcessingReview:
+    event_id: str
+    attempt_count: int
+    claim_token: bytes = field(repr=False)
+
+
 class EventStore:
-    def __init__(self, database_path: str):
+    def __init__(self, database_path: str, *, review_on_expiry=False):
+        self.review_on_expiry = review_on_expiry
         self.database_path = sqlite_store_path(database_path)
         self._initialize()
+
+    @property
+    def review_on_expiry(self):
+        return self._review_on_expiry
+
+    @review_on_expiry.setter
+    def review_on_expiry(self, value):
+        if not isinstance(value, bool):
+            raise ValueError("review_on_expiry must be a boolean")
+        self._review_on_expiry = value
 
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)
@@ -184,7 +203,7 @@ class EventStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT event_id, body, attempt_count
+                SELECT event_id, body, attempt_count, state, last_error
                 FROM processing_jobs
                 WHERE (state = 'queued' AND available_at <= ?)
                    OR (state = 'processing' AND lease_until <= ?)
@@ -199,14 +218,26 @@ class EventStore:
             ).fetchone()
             if row is None:
                 return None
-            event_id, body, attempt_count = row
+            event_id, body, attempt_count = row[:3]
+            hold = row[-2] == "processing" and row[-1] == "ReviewOnExpiry"
+            manual_retry = row[-2] == "queued" and row[-1] == "review:retry"
+            marker = "ReviewOnExpiry" if self.review_on_expiry or manual_retry else None
             invalid_stored_job = (
                 isinstance(attempt_count, bool)
                 or not isinstance(attempt_count, int)
                 or attempt_count < 0
                 or attempt_count >= SQLITE_MAX_INTEGER
             )
-            if invalid_stored_job:
+            if hold:
+                updated = connection.execute(
+                    """
+                    UPDATE processing_jobs
+                    SET lease_until = NULL, claim_token = ?, last_error = 'OutcomeUnknown'
+                    WHERE event_id = ?
+                    """,
+                    (secrets.token_bytes(16), event_id),
+                )
+            elif invalid_stored_job:
                 updated = connection.execute(
                     """
                     UPDATE processing_jobs
@@ -224,18 +255,59 @@ class EventStore:
                     """
                     UPDATE processing_jobs
                     SET state = 'processing', attempt_count = attempt_count + 1,
-                        lease_until = ?, claim_token = ?, last_error = NULL
+                        lease_until = ?, claim_token = ?, last_error = ?
                     WHERE event_id = ?
                     """,
-                    (lease_until, claim_token, event_id),
+                    (lease_until, claim_token, marker, event_id),
                 )
             if updated.rowcount != 1:
                 raise sqlite3.DatabaseError("claim transition was not recorded")
+        if hold:
+            raise ReviewRequired
         if invalid_stored_job:
             raise InvalidStoredProcessingJobError(
                 "processing job attempt count is invalid"
             )
         return ProcessingJob(event_id, body, attempt_count + 1, claim_token)
+
+    def pending_reviews(self, *, after=""):
+        """Read up to 100 held attempts in event ID order."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT event_id, attempt_count, claim_token FROM processing_jobs
+                WHERE state = 'processing' AND lease_until IS NULL
+                    AND last_error = 'OutcomeUnknown' AND event_id > ?
+                ORDER BY event_id LIMIT 100
+                """,
+                (after,),
+            ).fetchall()
+        return [ProcessingReview(*row) for row in rows]
+
+    def resolve_review(self, review: ProcessingReview, *, decision: str) -> bool:
+        """Apply one operator decision only to the observed held attempt."""
+        if not isinstance(review, ProcessingReview):
+            raise TypeError("expected ProcessingReview")
+        if decision not in ("confirm", "retry"):
+            raise ValueError("decision must be confirm or retry")
+        state = "succeeded" if decision == "confirm" else "queued"
+        marker = "ConfirmedExternally" if decision == "confirm" else "review:retry"
+        with closing(self._connect()) as connection, connection:
+            changed = connection.execute(
+                """
+                UPDATE processing_jobs
+                SET state = ?, available_at = 0, last_error = ?, claim_token = NULL,
+                    body = CASE WHEN ? = 'succeeded' THEN X'' ELSE body END
+                WHERE event_id = ? AND attempt_count = ? AND claim_token = ?
+                    AND state = 'processing' AND lease_until IS NULL
+                    AND last_error = 'OutcomeUnknown'
+                """,
+                (
+                    state, marker, state, review.event_id,
+                    review.attempt_count, review.claim_token,
+                ),
+            )
+        return changed.rowcount == 1
 
     def complete(self, job: ProcessingJob) -> bool:
         """Mark the current claim successful; reject an obsolete claim."""
@@ -248,6 +320,7 @@ class EventStore:
                 SET state = 'succeeded', body = X'', lease_until = NULL,
                     claim_token = NULL, last_error = NULL
                 WHERE event_id = ? AND state = 'processing'
+                    AND lease_until IS NOT NULL
                     AND attempt_count = ? AND claim_token = ?
                 """,
                 (job.event_id, job.attempt_count, job.claim_token),
@@ -275,6 +348,7 @@ class EventStore:
                     claim_token = NULL, last_error = ?,
                     body = CASE WHEN ? = 'failed' THEN X'' ELSE body END
                 WHERE event_id = ? AND state = 'processing'
+                    AND lease_until IS NOT NULL
                     AND attempt_count = ? AND claim_token = ?
                 """,
                 (
