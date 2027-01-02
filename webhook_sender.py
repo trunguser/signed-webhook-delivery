@@ -311,7 +311,7 @@ class DeliveryStore:
                 if history_collision:
                     claim_error = "InvalidAttemptHistory"
             if claim_error is not None:
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE outbound_deliveries
                     SET state = 'failed', available_at = 0,
@@ -322,7 +322,7 @@ class DeliveryStore:
                     (claim_error, row[0]),
                 )
             else:
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE outbound_deliveries
                     SET state = 'delivering',
@@ -332,6 +332,8 @@ class DeliveryStore:
                     """,
                     (lease_until, row[0]),
                 )
+            if updated.rowcount != 1:
+                raise sqlite3.DatabaseError("claim transition was not recorded")
         if claim_error == "InvalidStoredDelivery":
             raise InvalidStoredDeliveryError(
                 "delivery attempt count is invalid"
@@ -372,7 +374,7 @@ class DeliveryStore:
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("delivery lease was lost")
-            connection.execute(
+            history = connection.execute(
                 """
                 INSERT INTO delivery_attempts
                     (event_id, attempt_number, attempted_at, http_status, error_code)
@@ -380,6 +382,8 @@ class DeliveryStore:
                 """,
                 (delivery.event_id, delivery.attempt_count, now, status, error_code),
             )
+            if history.rowcount != 1:
+                raise sqlite3.DatabaseError("delivery attempt was not inserted")
 
 
 class DestinationPolicy:

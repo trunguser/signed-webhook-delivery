@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -295,6 +296,40 @@ class WebhookSenderTests(unittest.TestCase):
         for timeout in (60.1, 1e10, 10**1000):
             with self.subTest(timeout=timeout), self.assertRaises(ValueError):
                 ExchangeDeadline(timeout)
+
+    def test_ignored_delivery_claim_stops_before_transport(self):
+        self.enqueue()
+        worker, transport = self.worker([204])
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("""
+                CREATE TRIGGER skip_claim BEFORE UPDATE ON outbound_deliveries
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            with self.assertRaises(sqlite3.DatabaseError):
+                worker.run_once()
+            self.assertEqual(transport.calls, [])
+            db.execute("DROP TRIGGER skip_claim")
+        self.assertEqual(worker.run_once(), RunResult.SUCCEEDED)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_ignored_history_insert_rolls_back_transition(self):
+        self.enqueue()
+        claim = self.store.claim_next(100, 30)
+        before = self.row("delivery")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("""
+                CREATE TRIGGER skip_history BEFORE INSERT ON delivery_attempts
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.store.finish_attempt(claim, 101, status=204, succeeded=True)
+            self.assertEqual(self.row("delivery"), before)
+            self.assertEqual(self.row("history"), [])
+            self.assertIsNone(self.store.claim_next(102, 30))
+            db.execute("DROP TRIGGER skip_history")
+        self.store.finish_attempt(claim, 103, status=204, succeeded=True)
+        self.assertEqual(self.row("delivery")[0], "succeeded")
+        self.assertEqual(self.row("history"), [(1, 204, None)])
 
     def test_success_signs_request_and_records_history(self):
         body = self.enqueue()
